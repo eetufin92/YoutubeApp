@@ -277,10 +277,10 @@ fun YoutubeWebView(
         sawAccountAuthFlowAtMs = 0L
         autoSwitchArmedUntilMs = System.currentTimeMillis() + 8000L
         val current = wv.url ?: ""
-        if (isPostSwitchLandingUrl(current)) {
+        if (current.contains("/account")) {
             wv.evaluateJavascript("if(window._sb_armSwitchAccount) window._sb_armSwitchAccount();", null)
         } else {
-            wv.loadUrl("$HOME_URL/select_site")
+            wv.loadUrl("$HOME_URL/account")
         }
     }
 
@@ -604,7 +604,8 @@ fun YoutubeWebView(
                     0 -> sawAccountAuthFlowAtMs = 0L
                     2 -> sawAccountAuthFlowAtMs = System.currentTimeMillis()
                 }
-            }
+            },
+            onSwitchAccountRequested = { startSwitchAccountFlow() }
         )
 
         if (isWatchInstance) {

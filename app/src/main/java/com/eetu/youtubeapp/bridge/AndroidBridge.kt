@@ -31,7 +31,8 @@ class AndroidBridge(
     private val onPlayerRectChanged: (Float, Float, Float, Float, Boolean) -> Unit = { _, _, _, _, _ -> },
     private val onPivotBarHeightChanged: (Float) -> Unit = {},
     private val onMinimizeRequested: () -> Unit = {},
-    private val onAccountSwitchStageChanged: (Int) -> Unit = {}
+    private val onAccountSwitchStageChanged: (Int) -> Unit = {},
+    private val onSwitchAccountRequested: () -> Unit = {}
 ) {
     private val prefs = context.getSharedPreferences("sponsorblock_prefs", Context.MODE_PRIVATE)
     private val youtubeSettingsManager = YouTubeSettingsManager(context)
@@ -305,6 +306,15 @@ class AndroidBridge(
         Log.d("AndroidBridge", "notifyAccountSwitchStage: $stage")
         webView.post {
             onAccountSwitchStageChanged(stage)
+        }
+    }
+
+    @JavascriptInterface
+    fun requestSwitchAccount() {
+        if (isWatchInstance) return
+        Log.d("AndroidBridge", "requestSwitchAccount")
+        webView.post {
+            onSwitchAccountRequested()
         }
     }
 

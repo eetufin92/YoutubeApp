@@ -452,7 +452,7 @@ object YouTubeScripts {
                         clickInteractiveElement(el);
                         return;
                     }
-                    if (path.startsWith('/select_site') && (href === '/account' || href.startsWith('/account?') || text === 'account' || text === 'tili')) {
+                    if (path.startsWith('/select_site') && (href === '/account' || href.startsWith('/account?') || text === 'account' || text === 'accounts' || text.startsWith('tili'))) {
                         clickInteractiveElement(el);
                         return;
                     }
@@ -504,10 +504,11 @@ object YouTubeScripts {
                 btn.addEventListener('click', (e) => {
                     e.preventDefault();
                     e.stopPropagation();
-                    window._sb_auto_switch_until = Date.now() + 8000;
-                    window._sb_switch_dialog_until = Date.now() + 60000;
-                    try { AndroidBridge.notifyAccountSwitchStage(1); } catch (err) {}
-                    window.location.href = 'https://m.youtube.com/select_site';
+                    try {
+                        AndroidBridge.requestSwitchAccount();
+                    } catch (err) {
+                        window.location.href = 'https://m.youtube.com/account';
+                    }
                 });
                 if (host.tagName && host.tagName.toLowerCase().includes('header')) {
                     host.parentNode.insertBefore(btn, host.nextSibling);
