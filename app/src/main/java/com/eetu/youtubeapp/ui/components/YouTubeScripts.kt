@@ -44,6 +44,15 @@ object YouTubeScripts {
             window.addEventListener('focus', blockVisibility, true);
             document.hasFocus = function() { return true; };
 
+            if (window.location && window.location.pathname && window.location.pathname.startsWith('/watch')) {
+                if (!document.getElementById('sb-early-unmute-hide')) {
+                    const st = document.createElement('style');
+                    st.id = 'sb-early-unmute-hide';
+                    st.textContent = '.ytp-unmute, .ytm-unmute-button, button[aria-label*="Tap to unmute"] { opacity: 0 !important; pointer-events: none !important; }';
+                    (document.head || document.documentElement).appendChild(st);
+                }
+            }
+
             if (window.IntersectionObserver && !window._sb_io_wrapped) {
                 window._sb_io_wrapped = true;
                 const NativeObserver = window.IntersectionObserver;
@@ -278,6 +287,12 @@ object YouTubeScripts {
                     top: 0 !important;
                     left: 0 !important;
                     object-fit: contain !important;
+                }
+                html.sb-watch:not(.sb-user-muted) .ytp-unmute,
+                html.sb-watch:not(.sb-user-muted) .ytm-unmute-button,
+                html.sb-watch:not(.sb-user-muted) button[aria-label*="Tap to unmute"] {
+                    opacity: 0 !important;
+                    pointer-events: none !important;
                 }
             `;
 
@@ -736,6 +751,8 @@ object YouTubeScripts {
             } catch (e) {}
 
             window._sb_ensureUnmuted = function() {
+                document.documentElement.classList.add('sb-watch');
+                document.documentElement.classList.toggle('sb-user-muted', !!window._sb_user_muted);
                 if (window._sb_user_muted) return;
                 const v = document.querySelector('video');
                 if (v) {
@@ -758,6 +775,19 @@ object YouTubeScripts {
                     try { unmuteOverlay.click(); } catch (e) {}
                 }
             };
+
+            if (!window._sb_unmute_observer && window.MutationObserver) {
+                window._sb_unmute_observer = new MutationObserver(() => {
+                    if (window._sb_user_muted) return;
+                    const overlay = document.querySelector('.ytp-unmute, .ytm-unmute-button, button[aria-label*="Tap to unmute"]');
+                    const v = document.querySelector('video');
+                    if (overlay || (v && v.muted)) {
+                        window._sb_ensureUnmuted();
+                    }
+                });
+                window._sb_unmute_observer.observe(document.documentElement, { childList: true, subtree: true });
+            }
+            window._sb_ensureUnmuted();
 
             window._sb_guardTransition = function(durationMs) {
                 const dur = durationMs || 1800;
