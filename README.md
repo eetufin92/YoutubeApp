@@ -5,18 +5,22 @@ A modern, feature-rich YouTube client for Android built with Jetpack Compose. Th
 ## Features
 
 -   **Jetpack Compose UI**: Built entirely with modern Android UI toolkit.
--   **SponsorBlock Integration**: Automatically skip sponsorships, intros, outros, and other annoying segments.
--   **Picture-in-Picture (PiP)**: Continue watching your videos while using other apps.
--   **Adaptive Layout**: Supports different screen sizes and orientations using Material 3 Adaptive components.
+-   **Native-Style Swipe-Down Miniplayer**: Dual-WebView architecture separates Browse (`m.youtube.com` feeds, search, subscriptions, Shorts) from Watch (`/watch`), letting you swipe down on the video player to minimize playback into a floating miniplayer (phone bar or tablet corner card) and keep browsing while watching—with zero ExoPlayer dependency.
+-   **SponsorBlock Integration**: Automatically skip sponsorships, intros, outros, and highlight segments with undo/jump notices.
+-   **Built-in Ad Blocker**: Network request filtering, scriptlets, and cosmetic rules with multi-list support (including uBlock Origin filter lists).
+-   **Picture-in-Picture (PiP) & Background Playback**: Pure video-only PiP window, foreground `PlaybackService` with `MediaSession` controls, and transition pause guards so exiting fullscreen, entering PiP, or resizing on tablets never pauses playback.
+-   **Streamlined Account Switching**: Direct **Switch account** shortcut on the **You** page and Settings menu that routes straight to `/account` and automatically returns to Home after switching Google or Brand accounts.
+-   **Adaptive Layout**: Supports phones and tablets across portrait and landscape orientations using Material 3 Adaptive components.
 -   **Enhanced WebView Player**:
-    -   Fullscreen support with auto-orientation.
-    -   Custom script injection for feature enhancement.
-    -   JavaScript bridge for seamless communication between the web player and Android.
+    -   Fullscreen support with orientation handling and uninterrupted audio/auto-unmute on Watch loads.
+    -   Automatic dimming (cinema mode) and custom subtitle sizing / preferred caption language.
+    -   JavaScript bridge (`AndroidBridge`) for seamless communication between the web player and Android.
 -   **Modern Navigation**: Powered by Navigation 3 for a robust and flexible navigation experience.
 -   **Deep Link Support**: Handles YouTube URLs shared from other apps.
 -   **Settings Customization**:
-    -   Configure SponsorBlock skip categories.
-    -   Custom User Agent string for the internal browser.
+    -   Configure SponsorBlock skip categories and notice duration.
+    -   Manage Ad Blocker filter lists.
+    -   Custom User Agent string, subtitle scaling, auto-dimming, and preferred caption language.
 
 ## Tech Stack
 
@@ -48,9 +52,10 @@ A modern, feature-rich YouTube client for Android built with Jetpack Compose. Th
 
 ## Project Structure
 
--   `ui/`: Contains all Compose-based UI components, screens, and themes.
--   `data/`: Handles data management, including SponsorBlock logic and local storage.
--   `bridge/`: Contains the JavaScript bridge for WebView communication.
+-   `ui/`: Contains Compose-based UI components (including the dual Browse/Watch `YoutubeWebView`, `WatchSwipeContainer`, `MiniplayerBar`, and JS injectors), screens, and themes.
+-   `data/`: Handles data management, including SponsorBlock, AdBlock filter lists, and settings persistence.
+-   `bridge/`: Contains the `AndroidBridge` JavaScript interface for WebView communication.
+-   `service/`: Contains `PlaybackService` for background media playback and notifications.
 -   `navigation/`: Defines the app's navigation structure and destinations.
 
 ## License
