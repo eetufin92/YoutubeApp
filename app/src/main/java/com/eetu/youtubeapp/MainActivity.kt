@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
     private var isPlayerVisible = true
     private var isFullscreen = false
     private var isInPip = mutableStateOf(false)
+    private var transitionVersion = androidx.compose.runtime.mutableIntStateOf(0)
     private var intentUrl = mutableStateOf<String?>(null)
     private var videoDimensions = Pair(0, 0) // Use plain Pair for sync access
 
@@ -74,8 +75,11 @@ class MainActivity : ComponentActivity() {
         var currentTitle: String? = null
         var currentArtist: String? = null
         var currentUrl: String = ""
+        var hasActiveWatch: Boolean = false
         val isWatchPage: Boolean
             get() = currentUrl.contains("/watch") || currentUrl.contains("/shorts")
+        val isWatchActive: Boolean
+            get() = hasActiveWatch || isWatchPage
     }
 
     override fun onStart() {
@@ -87,7 +91,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         isAppVisible = false
-        if (currentIsPlaying && isWatchPage) {
+        if (currentIsPlaying && isWatchActive) {
             com.eetu.youtubeapp.service.PlaybackService.start(this, currentTitle, currentArtist)
         }
     }
@@ -145,9 +149,15 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         android.util.Log.d("MainActivity", "onPictureInPictureModeChanged: isInPip=$isInPictureInPictureMode")
         isInPip.value = isInPictureInPictureMode
+        transitionVersion.intValue++
         if (isInPictureInPictureMode) {
             intentUrl.value = null
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        transitionVersion.intValue++
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -201,6 +211,7 @@ class MainActivity : ComponentActivity() {
                                         isFullscreen = fullscreen 
                                     },
                                     isInPip = isInPip.value,
+                                    windowTransitionVersion = transitionVersion.intValue,
                                     onNavigateToSettings = {
                                         if (!backStack.contains(Destination.Settings)) {
                                             backStack.add(Destination.Settings)
@@ -280,6 +291,7 @@ fun PlayerScreen(
     onVideoDimensionsChanged: (Int, Int) -> Unit = { _, _ -> },
     onFullscreenChanged: (Boolean) -> Unit = {},
     isInPip: Boolean = false,
+    windowTransitionVersion: Int = 0,
     onNavigateToSettings: () -> Unit,
     onNavigateToBrowserSettings: () -> Unit,
     onNavigateToAdBlockSettings: () -> Unit = {}
@@ -296,13 +308,13 @@ fun PlayerScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = if (isFullscreen) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
+            contentWindowInsets = if (isFullscreen || isInPip) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
             snackbarHost = {}
         ) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(if (isFullscreen) PaddingValues(0.dp) else innerPadding)
+                    .padding(if (isFullscreen || isInPip) PaddingValues(0.dp) else innerPadding)
                     .consumeWindowInsets(innerPadding)
             ) {
                 val initialUrl = remember { externalUrl ?: "https://m.youtube.com" }
@@ -391,7 +403,9 @@ fun PlayerScreen(
                     jumpToTimeRequest = jumpToTimeRequest,
                     onJumpToTimeHandled = { jumpToTimeRequest = null },
                     loadUrlRequest = externalUrl,
-                    onUrlLoaded = onUrlHandled
+                    onUrlLoaded = onUrlHandled,
+                    isInPip = isInPip,
+                    windowTransitionVersion = windowTransitionVersion
                 )
             }
         }

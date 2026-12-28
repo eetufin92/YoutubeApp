@@ -1,0 +1,1340 @@
+package com.eetu.youtubeapp.ui.components
+
+/**
+ * JavaScript builders injected into the Browse and Watch WebViews.
+ */
+object YouTubeScripts {
+
+    /**
+     * Early visibility and IntersectionObserver hooks injected at onPageStarted (and idempotently at onPageFinished)
+     * so YouTube's initialization scripts never detect backgrounding, blur, or viewport clipping as pause signals.
+     */
+    fun earlyVisibilityHooksJs(): String = """
+        (function() {
+            if (window._sb_early_hooks) return;
+            window._sb_early_hooks = true;
+
+            const blockVisibility = (e) => {
+                e.stopImmediatePropagation();
+                e.preventDefault();
+            };
+            ['visibilitychange', 'webkitvisibilitychange', 'mozvisibilitychange', 'msvisibilitychange', 'pagehide', 'freeze'].forEach(evt => {
+                document.addEventListener(evt, blockVisibility, true);
+            });
+
+            const stateProp = { get: function() { return 'visible'; }, configurable: true };
+            const hiddenProp = { get: function() { return false; }, configurable: true };
+
+            try {
+                Object.defineProperty(document, 'visibilityState', stateProp);
+                Object.defineProperty(document, 'webkitVisibilityState', stateProp);
+                Object.defineProperty(document, 'mozVisibilityState', stateProp);
+                Object.defineProperty(document, 'msVisibilityState', stateProp);
+
+                Object.defineProperty(document, 'hidden', hiddenProp);
+                Object.defineProperty(document, 'webkitHidden', hiddenProp);
+                Object.defineProperty(document, 'mozHidden', hiddenProp);
+                Object.defineProperty(document, 'msHidden', hiddenProp);
+
+                Object.defineProperty(window, 'visibilityState', stateProp);
+                Object.defineProperty(window, 'hidden', hiddenProp);
+            } catch (e) {}
+
+            window.addEventListener('blur', blockVisibility, true);
+            window.addEventListener('focus', blockVisibility, true);
+            document.hasFocus = function() { return true; };
+
+            if (window.IntersectionObserver && !window._sb_io_wrapped) {
+                window._sb_io_wrapped = true;
+                const NativeObserver = window.IntersectionObserver;
+                window.IntersectionObserver = class extends NativeObserver {
+                    constructor(callback, options) {
+                        super((entries, observer) => {
+                            const modifiedEntries = entries.map(entry => {
+                                return new Proxy(entry, {
+                                    get: (target, prop) => {
+                                        if (prop === 'isIntersecting') return true;
+                                        if (prop === 'intersectionRatio') return 1;
+                                        return target[prop];
+                                    }
+                                });
+                            });
+                            callback(modifiedEntries, observer);
+                        }, options);
+                    }
+                };
+            }
+        })();
+    """.trimIndent()
+
+    fun buildCosmeticJs(
+        isDark: Boolean,
+        subtitleSize: Int,
+        autoDim: Boolean,
+        preferredLang: String,
+        adBlockCss: String
+    ): String = """
+        (function() {
+            window._sb_auto_dim_enabled = $autoDim;
+            window._sb_preferred_lang = '$preferredLang';
+            var meta = document.querySelector('meta[name="viewport"]');
+            if (!meta) {
+                meta = document.createElement('meta');
+                meta.name = 'viewport';
+                document.head.appendChild(meta);
+            }
+            meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no';
+            
+            var styleId = 'sb-cosmetic-style';
+            var style = document.getElementById(styleId);
+            if (!style) {
+                style = document.createElement('style');
+                style.id = styleId;
+                document.head.appendChild(style);
+            }
+            style.textContent = `
+                $adBlockCss
+                .mobile-topbar-header-content.ytd-app-promo,
+                .ytd-app-promo,
+                ytm-pwa-install-banner,
+                .ytm-app-update-banner,
+                #app-install-banner,
+                .upsell-dialog-renderer,
+                ytm-upsell-dialog-renderer,
+                yt-upsell-dialog-renderer,
+                .modern-sharing-item-install-app,
+                .ytm-pwa-install-banner-header,
+                .ytm-app-install-banner,
+                ytm-promoted-sparkles-web-renderer,
+                ytm-mealbar-promo-renderer,
+                ytm-brand-teaser-renderer,
+                ytm-app-promo-renderer,
+                .ytm-app-promo-renderer,
+                ytm-item-section-renderer[section-identifier="app-promo"],
+                .topbar-header-content .yt-spec-button-shape-next--call-to-action,
+                .ytm-topbar-header-container .yt-spec-button-shape-next--call-to-action,
+                #player-ads,
+                .ytm-promoted-video-renderer,
+                .ytm-player-overlay-renderer .yt-spec-button-shape-next--call-to-action,
+                .ytm-player-overlay-renderer .ytm-app-promo-renderer,
+                .ytm-app-install-banner,
+                [aria-label*="Open App"],
+                [aria-label*="open app"],
+                .yt-spec-button-shape-next--call-to-action[aria-label*="App"],
+                ytm-companion-ad-renderer,
+                .ytp-overflow-button,
+                .ytp-button[aria-label*="App"],
+                a[href^="intent://"],
+                button[onclick*="intent://"] {
+                    display: none !important;
+                }
+
+                .sb-dim-overlay {
+                    position: fixed;
+                    top: 0;
+                    left: 0;
+                    width: 100%;
+                    height: 100%;
+                    background: rgba(0,0,0,0.8);
+                    z-index: 2147483640;
+                    pointer-events: none;
+                    opacity: 0;
+                }
+                body.sb-auto-dim .sb-dim-overlay {
+                    opacity: 1;
+                    transition: opacity 1.5s;
+                }
+                body.sb-auto-dim .html5-video-player, 
+                body.sb-auto-dim .player-container,
+                body.sb-auto-dim #player-container,
+                body.sb-auto-dim #player-container-id,
+                body.sb-auto-dim .ytp-player-content,
+                body.sb-auto-dim .ytm-video-player,
+                body.sb-auto-dim .ytm-video-player-container,
+                body.sb-auto-dim .ytm-video-player-overlay,
+                body.sb-auto-dim .ytm-player-overlay-renderer,
+                body.sb-auto-dim .ytp-chrome-bottom,
+                body.sb-auto-dim .ytp-chrome-top,
+                body.sb-auto-dim .ytp-chrome-controls,
+                body.sb-auto-dim .ytp-gradient-bottom,
+                body.sb-auto-dim .ytp-gradient-top {
+                    z-index: 2147483641 !important;
+                }
+
+                /* Miniplayer & PiP presentation inside Watch WebView: crops cleanly to the video frame */
+                html.sb-miniplayer,
+                body.sb-miniplayer,
+                html.sb-pip,
+                body.sb-pip {
+                    overflow: hidden !important;
+                    background: #000 !important;
+                }
+                body.sb-miniplayer ytm-app,
+                body.sb-miniplayer ytm-watch,
+                body.sb-pip ytm-app,
+                body.sb-pip ytm-watch {
+                    transform: none !important;
+                }
+                body.sb-miniplayer ytm-mobile-topbar-renderer,
+                body.sb-miniplayer #header-bar,
+                body.sb-miniplayer .watch-below-the-player,
+                body.sb-miniplayer ytm-single-column-watch-next-results-renderer,
+                body.sb-miniplayer ytm-item-section-renderer,
+                body.sb-miniplayer #related,
+                body.sb-miniplayer #below,
+                body.sb-miniplayer #secondary,
+                body.sb-miniplayer .ytp-chrome-top,
+                body.sb-miniplayer .ytp-chrome-bottom,
+                body.sb-miniplayer .ytp-gradient-top,
+                body.sb-miniplayer .ytp-gradient-bottom,
+                body.sb-miniplayer .ytp-bezel,
+                body.sb-miniplayer .ytm-player-overlay-renderer,
+                body.sb-miniplayer .player-controls-content,
+                body.sb-miniplayer ytm-custom-control,
+                body.sb-miniplayer .ytp-spinner,
+                body.sb-miniplayer .ytp-ce-element,
+                body.sb-miniplayer .ytp-pause-overlay,
+                body.sb-pip ytm-mobile-topbar-renderer,
+                body.sb-pip #header-bar,
+                body.sb-pip .watch-below-the-player,
+                body.sb-pip ytm-single-column-watch-next-results-renderer,
+                body.sb-pip ytm-item-section-renderer,
+                body.sb-pip #related,
+                body.sb-pip #below,
+                body.sb-pip #secondary,
+                body.sb-pip .ytp-chrome-top,
+                body.sb-pip .ytp-chrome-bottom,
+                body.sb-pip .ytp-gradient-top,
+                body.sb-pip .ytp-gradient-bottom,
+                body.sb-pip .ytp-bezel,
+                body.sb-pip .ytm-player-overlay-renderer,
+                body.sb-pip .ytm-player-controls-overlay,
+                body.sb-pip .player-controls-content,
+                body.sb-pip .player-controls-top,
+                body.sb-pip .player-controls-middle,
+                body.sb-pip .player-controls-bottom,
+                body.sb-pip ytm-custom-control,
+                body.sb-pip .ytp-spinner,
+                body.sb-pip .ytp-ce-element,
+                body.sb-pip .ytp-pause-overlay {
+                    display: none !important;
+                    opacity: 0 !important;
+                }
+                body.sb-miniplayer #player-container-id,
+                body.sb-miniplayer .player-container,
+                body.sb-miniplayer #player {
+                    position: fixed !important;
+                    top: 0 !important;
+                    left: 0 !important;
+                    right: auto !important;
+                    bottom: auto !important;
+                    width: 100vw !important;
+                    height: 56.25vw !important;
+                    max-height: 56.25vw !important;
+                    min-height: 0 !important;
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    transform: none !important;
+                    z-index: 2147483645 !important;
+                    background: #000 !important;
+                }
+                body.sb-pip #player-container-id,
+                body.sb-pip .player-container,
+                body.sb-pip #player {
+                    position: fixed !important;
+                    top: 0 !important;
+                    left: 0 !important;
+                    right: 0 !important;
+                    bottom: 0 !important;
+                    width: 100vw !important;
+                    height: 100vh !important;
+                    max-height: 100vh !important;
+                    min-height: 100vh !important;
+                    margin: 0 !important;
+                    padding: 0 !important;
+                    transform: none !important;
+                    z-index: 2147483645 !important;
+                    background: #000 !important;
+                }
+                body.sb-miniplayer #movie_player,
+                body.sb-miniplayer .html5-video-player,
+                body.sb-miniplayer .html5-video-container,
+                body.sb-pip #movie_player,
+                body.sb-pip .html5-video-player,
+                body.sb-pip .html5-video-container {
+                    width: 100% !important;
+                    height: 100% !important;
+                    position: relative !important;
+                    top: 0 !important;
+                    left: 0 !important;
+                    background: #000 !important;
+                }
+                body.sb-miniplayer video.html5-main-video,
+                body.sb-miniplayer video,
+                body.sb-pip video.html5-main-video,
+                body.sb-pip video {
+                    width: 100% !important;
+                    height: 100% !important;
+                    top: 0 !important;
+                    left: 0 !important;
+                    object-fit: contain !important;
+                }
+            `;
+
+            if (document.body) {
+                var dimOverlay = document.getElementById('sb-dim-overlay');
+                if (!dimOverlay) {
+                    dimOverlay = document.createElement('div');
+                    dimOverlay.id = 'sb-dim-overlay';
+                    dimOverlay.className = 'sb-dim-overlay';
+                    document.body.appendChild(dimOverlay);
+                }
+            }
+
+            var subStyleId = 'sb-subtitle-style';
+            var subStyle = document.getElementById(subStyleId);
+            if (!subStyle) {
+                subStyle = document.createElement('style');
+                subStyle.id = subStyleId;
+                document.head.appendChild(subStyle);
+            }
+            subStyle.textContent = `
+                .caption-window, .ytp-caption-segment, .ytm-subtitle, .ytp-caption-container, .ytp-caption-segment span {
+                    font-size: ${subtitleSize}% !important;
+                    line-height: normal !important;
+                }
+                video::-webkit-media-text-track-display {
+                    font-size: ${subtitleSize}% !important;
+                }
+            `;
+            
+            if ($isDark) {
+                document.documentElement.setAttribute('dark', 'true');
+            } else {
+                document.documentElement.removeAttribute('dark');
+            }
+        })();
+    """.trimIndent()
+
+    /**
+     * Script injected into the Browse WebView:
+     * - Intercepts video (/watch) clicks & SPA history pushState/replaceState so videos open in the Watch WebView
+     *   without losing browse scroll position.
+     * - Keeps Shorts inside Browse, while letting Android pause any background miniplayer if a Short opens.
+     * - Reports bottom pivot bar height so the miniplayer docks cleanly above YouTube's bottom navigation tabs.
+     */
+    fun browseObserverJs(): String = """
+        (function() {
+            if (window._sb_browse_observer_active) return;
+            window._sb_browse_observer_active = true;
+
+            function isWatchUrl(rawUrl) {
+                if (!rawUrl) return false;
+                try {
+                    const u = new URL(rawUrl, window.location.origin);
+                    const host = u.hostname.toLowerCase();
+                    if (host === 'youtu.be') return u.pathname.length > 1;
+                    if (!host.includes('youtube.com')) return false;
+                    return u.pathname === '/watch' || u.pathname.startsWith('/watch/') || (u.searchParams.has('v') && u.pathname !== '/shorts');
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            function resolveUrl(rawUrl) {
+                try {
+                    return new URL(rawUrl, window.location.origin).href;
+                } catch (e) {
+                    return rawUrl;
+                }
+            }
+
+            window._sb_pauseBrowseVideos = function() {
+                document.querySelectorAll('video').forEach(v => {
+                    try {
+                        v.muted = true;
+                        if (!v.paused) v.pause();
+                    } catch (e) {}
+                });
+            };
+
+            window._sb_auto_switch_until = 0;
+            window._sb_switch_dialog_until = 0;
+            window._sb_account_picked_at = 0;
+            window._sb_armSwitchAccount = function() {
+                window._sb_auto_switch_until = Date.now() + 8000;
+                window._sb_switch_dialog_until = Date.now() + 60000;
+                try { AndroidBridge.notifyAccountSwitchStage(1); } catch (e) {}
+                tryAutoSwitchAccount();
+            };
+
+            function rewriteSwitchContinueUrl(rawHref) {
+                try {
+                    const u = new URL(rawHref, window.location.origin);
+                    const host = u.hostname.toLowerCase();
+                    if (host.includes('accounts.google.com') || host.includes('accounts.youtube.com') || u.pathname.includes('signin')) {
+                        let changed = false;
+                        ['continue', 'next'].forEach(param => {
+                            const val = u.searchParams.get(param);
+                            if (val && (val.includes('/select_site') || val.includes('/account') || val.includes('/feed/you') || val.includes('/feed/library'))) {
+                                u.searchParams.set(param, 'https://m.youtube.com/');
+                                changed = true;
+                            }
+                        });
+                        if (changed) return u.toString();
+                    }
+                } catch (e) {}
+                return null;
+            }
+
+            function clickInteractiveElement(el) {
+                if (!el) return;
+                const inner = el.querySelector && el.querySelector('a[href], button, [role="button"], [role="link"]');
+                const target = inner || el;
+                try { target.click(); } catch (e) { try { el.click(); } catch (e2) {} }
+            }
+
+            function isAnySwitcherDialogVisible() {
+                const sels = ['ytm-dialog-renderer', 'bottom-sheet-container', 'tp-yt-paper-dialog[aria-hidden="false"]', '.ytm-bottom-sheet-layout', 'ytm-multi-page-menu-renderer'];
+                for (const s of sels) {
+                    const nodes = document.querySelectorAll(s);
+                    for (const n of nodes) {
+                        const st = window.getComputedStyle(n);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+                        const r = n.getBoundingClientRect();
+                        if (r.width > 40 && r.height > 40) return true;
+                    }
+                }
+                return false;
+            }
+
+            function tryAutoSwitchAccount() {
+                if (Date.now() > window._sb_auto_switch_until) return;
+                const path = window.location.pathname;
+                if (!path.startsWith('/select_site') && !path.startsWith('/account') && !path.startsWith('/feed/you') && !path.startsWith('/feed/library')) {
+                    return;
+                }
+
+                // If switcher dialog already popped open, stop auto-clicking so user can pick their account
+                if (isAnySwitcherDialogVisible()) {
+                    window._sb_auto_switch_until = 0;
+                    return;
+                }
+
+                const candidates = Array.from(document.querySelectorAll('a[href], button, [role="menuitem"], [role="button"], [role="link"], ytm-setting-item-renderer, ytm-compact-link-renderer, yt-list-item-view-model, tp-yt-paper-item'));
+                for (const el of candidates) {
+                    if (el.id === 'sb-you-switch-btn') continue;
+                    const href = (el.getAttribute && el.getAttribute('href')) || '';
+                    const text = (el.textContent || '').trim().toLowerCase();
+                    const label = ((el.getAttribute && el.getAttribute('aria-label')) || '').toLowerCase();
+                    if (href.includes('AccountChooser') || href.includes('channel_switcher') ||
+                        text.includes('switch account') || text.includes('vaihda tili') ||
+                        label.includes('switch account') || label.includes('vaihda tili')) {
+                        window._sb_auto_switch_until = 0;
+                        window._sb_switch_dialog_until = Date.now() + 60000;
+                        try { AndroidBridge.notifyAccountSwitchStage(1); } catch (e) {}
+                        const rewritten = href ? rewriteSwitchContinueUrl(href) : null;
+                        if (rewritten) {
+                            window.location.href = rewritten;
+                        } else {
+                            clickInteractiveElement(el);
+                        }
+                        return;
+                    }
+                }
+
+                // Intermediate "Account" or "Settings" item on You / select_site page
+                for (const el of candidates) {
+                    if (el.id === 'sb-you-switch-btn') continue;
+                    const href = (el.getAttribute && el.getAttribute('href')) || '';
+                    const text = (el.textContent || '').trim().toLowerCase();
+                    if ((path.startsWith('/feed/you') || path.startsWith('/feed/library')) && (href.includes('/select_site') || text === 'settings' || text === 'asetukset')) {
+                        clickInteractiveElement(el);
+                        return;
+                    }
+                    if (path.startsWith('/select_site') && (href === '/account' || href.startsWith('/account?') || text === 'account' || text === 'tili')) {
+                        clickInteractiveElement(el);
+                        return;
+                    }
+                }
+            }
+
+            function syncYouPageSwitchButton() {
+                const path = window.location.pathname;
+                const onYouPage = path.startsWith('/feed/you') || path.startsWith('/feed/library');
+                const existing = document.getElementById('sb-you-switch-btn');
+                if (!onYouPage) {
+                    if (existing) existing.remove();
+                    return;
+                }
+                // Check if YouTube already renders a native "Switch account" button on this page
+                const hasNativeSwitch = Array.from(document.querySelectorAll('button, a[href], yt-chip-cloud-chip-renderer, ytm-chip-cloud-chip-renderer'))
+                    .some(el => el.id !== 'sb-you-switch-btn' && ((el.textContent || '').trim().toLowerCase().includes('switch account') || (el.textContent || '').trim().toLowerCase().includes('vaihda tili')));
+                if (hasNativeSwitch) {
+                    if (existing) existing.remove();
+                    return;
+                }
+                if (existing) return;
+
+                const host = document.querySelector('ytm-channel-profile-header-renderer') ||
+                             document.querySelector('.ytm-profile-header-renderer') ||
+                             document.querySelector('ytm-browse .section-list') ||
+                             document.querySelector('ytm-browse');
+                if (!host || !host.parentNode) return;
+
+                const isDarkMode = document.documentElement.getAttribute('dark') === 'true';
+                const btn = document.createElement('button');
+                btn.id = 'sb-you-switch-btn';
+                btn.type = 'button';
+                btn.textContent = 'Switch account';
+                btn.style.cssText = [
+                    'display:inline-flex',
+                    'align-items:center',
+                    'gap:6px',
+                    'margin:8px 16px 4px 16px',
+                    'padding:8px 16px',
+                    'border-radius:18px',
+                    'border:none',
+                    'font-family:Roboto,Arial,sans-serif',
+                    'font-size:13px',
+                    'font-weight:500',
+                    'cursor:pointer',
+                    isDarkMode ? 'background:#272727;color:#f1f1f1;' : 'background:#f2f2f2;color:#0f0f0f;'
+                ].join(';');
+                btn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    window._sb_auto_switch_until = Date.now() + 8000;
+                    window._sb_switch_dialog_until = Date.now() + 60000;
+                    try { AndroidBridge.notifyAccountSwitchStage(1); } catch (err) {}
+                    window.location.href = 'https://m.youtube.com/select_site';
+                });
+                if (host.tagName && host.tagName.toLowerCase().includes('header')) {
+                    host.parentNode.insertBefore(btn, host.nextSibling);
+                } else {
+                    host.insertBefore(btn, host.firstChild);
+                }
+            }
+
+            // Keep inline feed previews muted so Browse never steals AudioFocus from the Watch miniplayer
+            function enforceBrowseMutePolicy() {
+                if (window.location.pathname.startsWith('/shorts')) return;
+                document.querySelectorAll('video').forEach(v => {
+                    if (!v.muted) {
+                        v.muted = true;
+                    }
+                });
+            }
+            setInterval(enforceBrowseMutePolicy, 300);
+
+            // Intercept share button, video links, and brand-account switch clicks
+            document.addEventListener('click', (e) => {
+                const shareButton = e.target.closest('button[aria-label*="Share"], button[aria-label*="Jaa"], .ytm-share-button, .share-panel-service-button, .yt-spec-button-shape-next[aria-label*="Share"], .yt-spec-button-shape-next[aria-label*="Jaa"]');
+                if (shareButton) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    AndroidBridge.share(window.location.href);
+                    return;
+                }
+
+                // Track manual "Switch account" clicks & brand-account selection inside switcher dialog
+                const switchTrigger = e.target.closest('a[href*="AccountChooser"], a[href*="channel_switcher"], ytm-setting-item-renderer, ytm-compact-link-renderer, yt-list-item-view-model, button, [role="menuitem"]');
+                if (switchTrigger) {
+                    const stText = (switchTrigger.textContent || '').trim().toLowerCase();
+                    const stLabel = (switchTrigger.getAttribute('aria-label') || '').toLowerCase();
+                    const stHref = switchTrigger.getAttribute('href') || '';
+                    if (stHref.includes('AccountChooser') || stHref.includes('channel_switcher') ||
+                        stText.includes('switch account') || stText.includes('vaihda tili') ||
+                        stLabel.includes('switch account') || stLabel.includes('vaihda tili')) {
+                        window._sb_switch_dialog_until = Date.now() + 60000;
+                        try { AndroidBridge.notifyAccountSwitchStage(1); } catch (err) {}
+                    } else if (Date.now() < window._sb_switch_dialog_until) {
+                        const inDialog = switchTrigger.closest('ytm-dialog-renderer, bottom-sheet-container, tp-yt-paper-dialog, .ytm-bottom-sheet-layout, ytm-multi-page-menu-renderer, ytm-account-section-list-renderer') ||
+                                         switchTrigger.matches('ytm-account-item-renderer, ytm-channel-item-renderer') ||
+                                         !!e.target.closest('ytm-account-item-renderer, ytm-channel-item-renderer');
+                        const isClose = stLabel.includes('close') || stLabel.includes('cancel') || stLabel.includes('dismiss') || stText === 'cancel';
+                        if (inDialog && !isClose) {
+                            window._sb_account_picked_at = Date.now();
+                            try { AndroidBridge.notifyAccountSwitchStage(2); } catch (err) {}
+                        }
+                    }
+                }
+
+                // Ignore clicks on overflow/action menus inside video cards
+                if (e.target.closest('ytm-menu-renderer, .ytm-menu-renderer, button[aria-label*="Action menu"], button[aria-label*="More actions"]')) {
+                    return;
+                }
+
+                const anchor = e.target.closest('a[href]');
+                if (anchor) {
+                    const href = anchor.getAttribute('href');
+                    if (href && isWatchUrl(href)) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.stopImmediatePropagation();
+                        window._sb_pauseBrowseVideos();
+                        AndroidBridge.openVideo(resolveUrl(href));
+                        return;
+                    }
+                    if (href) {
+                        const rewritten = rewriteSwitchContinueUrl(resolveUrl(href));
+                        if (rewritten) {
+                            anchor.setAttribute('href', rewritten);
+                        }
+                    }
+                }
+            }, true);
+
+            // Intercept SPA pushState / replaceState navigations to /watch
+            if (!window._sb_history_wrapped) {
+                window._sb_history_wrapped = true;
+                const origPush = history.pushState.bind(history);
+                const origReplace = history.replaceState.bind(history);
+
+                history.pushState = function(state, title, url) {
+                    if (url && isWatchUrl(url)) {
+                        window._sb_pauseBrowseVideos();
+                        AndroidBridge.openVideo(resolveUrl(url));
+                        return;
+                    }
+                    const res = origPush(state, title, url);
+                    AndroidBridge.onNavigationStateChanged();
+                    return res;
+                };
+
+                history.replaceState = function(state, title, url) {
+                    if (url && isWatchUrl(url)) {
+                        window._sb_pauseBrowseVideos();
+                        AndroidBridge.openVideo(resolveUrl(url));
+                        return;
+                    }
+                    const res = origReplace(state, title, url);
+                    AndroidBridge.onNavigationStateChanged();
+                    return res;
+                };
+            }
+
+            window.addEventListener('yt-navigate-start', (e) => {
+                const detailUrl = e && e.detail && e.detail.url;
+                if (detailUrl && isWatchUrl(detailUrl)) {
+                    e.preventDefault();
+                    window._sb_pauseBrowseVideos();
+                    AndroidBridge.openVideo(resolveUrl(detailUrl));
+                }
+            }, true);
+
+            function removeIntentLinks() {
+                document.querySelectorAll('a[href^="intent://"], [onclick*="intent://"]').forEach(el => {
+                    el.style.display = 'none';
+                    el.remove();
+                });
+            }
+            setInterval(removeIntentLinks, 2000);
+            removeIntentLinks();
+
+            window.addEventListener('scroll', () => {
+                AndroidBridge.onScroll(window.scrollY);
+            }, { passive: true });
+
+            let lastHref = null;
+            let lastPivotHeight = -1;
+            setInterval(() => {
+                tryAutoSwitchAccount();
+                syncYouPageSwitchButton();
+
+                // Fallback for SPA-only brand-account switch on /select_site when dialog closes without full reload
+                if (window._sb_account_picked_at > 0 && (Date.now() - window._sb_account_picked_at) > 1300) {
+                    if (!isAnySwitcherDialogVisible()) {
+                        const p = window.location.pathname;
+                        window._sb_account_picked_at = 0;
+                        window._sb_switch_dialog_until = 0;
+                        if (p.startsWith('/select_site') || p.startsWith('/account') || p.startsWith('/feed/you') || p.startsWith('/feed/library')) {
+                            try { AndroidBridge.notifyAccountSwitchStage(0); } catch (err) {}
+                            window.location.href = 'https://m.youtube.com/';
+                        }
+                    }
+                }
+
+                const href = window.location.href;
+                if (href !== lastHref) {
+                    lastHref = href;
+                    AndroidBridge.onNavigationStateChanged();
+                    // Safety net: if YouTube somehow navigated browseWebView to /watch, redirect to Watch and go back
+                    if (isWatchUrl(href)) {
+                        window._sb_pauseBrowseVideos();
+                        AndroidBridge.openVideo(href);
+                        if (history.length > 1) history.back();
+                    }
+                }
+
+                // Measure bottom pivot bar if docked at bottom across viewport width
+                let pivotHeight = 0;
+                const pivot = document.querySelector('ytm-pivot-bar-renderer');
+                if (pivot) {
+                    const rect = pivot.getBoundingClientRect();
+                    if (rect.height > 20 && rect.height < 120 && rect.width > window.innerWidth * 0.5 && rect.bottom >= window.innerHeight - 10) {
+                        pivotHeight = rect.height;
+                    }
+                }
+                if (Math.abs(pivotHeight - lastPivotHeight) > 1) {
+                    lastPivotHeight = pivotHeight;
+                    AndroidBridge.updatePivotBarHeight(pivotHeight);
+                }
+            }, 350);
+        })();
+    """.trimIndent()
+
+    /**
+     * Script injected into the Watch WebView:
+     * - SponsorBlock, ad detection & skipping, metadata, playback state, captions, auto-dim
+     * - Transition pause guard so fullscreen exit, PiP, window resize/minimize on tablets never pause playback
+     * - Non-watch navigation redirection to Browse WebView (e.g. tapping Channel, Home, Search minimizes video)
+     * - Reports player bounding rect for accurate swipe-down gesture hit-testing
+     */
+    fun watchObserverJs(): String = """
+        (function() {
+            if (window._sb_observer_active) return;
+            window._sb_observer_active = true;
+
+            window._sb_user_paused = false;
+            window._sb_user_muted = false;
+            window._sb_transition_until = 0;
+            window._sb_last_pause_click = 0;
+            window._sb_pip_active = false;
+            window._sb_is_minimized = false;
+            window._sb_video_load_ts = Date.now();
+
+            if (!window._sb_pause_hooked) {
+                window._sb_pause_hooked = true;
+                const origPause = HTMLMediaElement.prototype.pause;
+                HTMLMediaElement.prototype.pause = function() {
+                    const recentUserPause = (Date.now() - window._sb_last_pause_click) < 800;
+                    const inTransition = Date.now() < window._sb_transition_until || window._sb_pip_active;
+                    if (!recentUserPause && !window._sb_user_paused && inTransition && !this.ended) {
+                        return;
+                    }
+                    return origPause.apply(this, arguments);
+                };
+            }
+
+            // Clear stale muted preference from YouTube player storage so new Watch loads start unmuted
+            try {
+                const rawVol = localStorage.getItem('yt-player-volume');
+                if (rawVol && rawVol.includes('"muted":true')) {
+                    const parsed = JSON.parse(rawVol);
+                    if (parsed && parsed.data) {
+                        const inner = JSON.parse(parsed.data);
+                        if (inner && inner.muted) {
+                            inner.muted = false;
+                            if (!inner.volume || inner.volume === 0) inner.volume = 100;
+                            parsed.data = JSON.stringify(inner);
+                            localStorage.setItem('yt-player-volume', JSON.stringify(parsed));
+                        }
+                    }
+                }
+            } catch (e) {}
+
+            window._sb_ensureUnmuted = function() {
+                if (window._sb_user_muted) return;
+                const v = document.querySelector('video');
+                if (v) {
+                    if (v.muted) v.muted = false;
+                    if (v.volume === 0) v.volume = 1.0;
+                }
+                const player = document.getElementById('movie_player');
+                if (player) {
+                    try {
+                        if (typeof player.isMuted === 'function' && player.isMuted() && typeof player.unMute === 'function') {
+                            player.unMute();
+                        }
+                        if (typeof player.getVolume === 'function' && player.getVolume() === 0 && typeof player.setVolume === 'function') {
+                            player.setVolume(100);
+                        }
+                    } catch (e) {}
+                }
+                const unmuteOverlay = document.querySelector('.ytp-unmute, .ytm-unmute-button, button[aria-label*="Tap to unmute"], button[aria-label*="Unmute"], button[aria-label*="Poista mykistys"]');
+                if (unmuteOverlay && unmuteOverlay.offsetParent !== null) {
+                    try { unmuteOverlay.click(); } catch (e) {}
+                }
+            };
+
+            window._sb_guardTransition = function(durationMs) {
+                const dur = durationMs || 1800;
+                window._sb_transition_until = Math.max(window._sb_transition_until, Date.now() + dur);
+            };
+
+            window._sb_resumeIfNeeded = function() {
+                const v = document.querySelector('video');
+                if (v && v.paused && !v.ended && !window._sb_user_paused) {
+                    v.play().catch(() => {});
+                }
+            };
+
+            window._sb_setPipMode = function(enabled) {
+                window._sb_pip_active = !!enabled;
+                window._sb_guardTransition(2400);
+                if (enabled) {
+                    window.scrollTo(0, 0);
+                    document.documentElement.classList.add('sb-pip');
+                    document.body.classList.add('sb-pip');
+                    document.body.classList.remove('sb-auto-dim');
+                } else {
+                    document.documentElement.classList.remove('sb-pip');
+                    document.body.classList.remove('sb-pip');
+                    if (!window._sb_is_minimized) {
+                        setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
+                    }
+                }
+                setTimeout(() => window._sb_resumeIfNeeded(), 80);
+                setTimeout(() => window._sb_resumeIfNeeded(), 300);
+            };
+
+            window._sb_setMiniplayerMode = function(enabled) {
+                if (window._sb_is_minimized === enabled) return;
+                window._sb_is_minimized = enabled;
+                window._sb_guardTransition(1800);
+                const v = document.querySelector('video');
+                const wasPlaying = v ? (!v.paused && !v.ended) : !window._sb_user_paused;
+                if (enabled) {
+                    window._sb_saved_scroll_y = window.scrollY || 0;
+                    window.scrollTo(0, 0);
+                    document.documentElement.classList.add('sb-miniplayer');
+                    document.body.classList.add('sb-miniplayer');
+                    document.body.classList.remove('sb-auto-dim');
+                } else {
+                    document.documentElement.classList.remove('sb-miniplayer');
+                    document.body.classList.remove('sb-miniplayer');
+                    if (typeof window._sb_saved_scroll_y === 'number') {
+                        window.scrollTo(0, window._sb_saved_scroll_y);
+                    }
+                    setTimeout(() => {
+                        window.dispatchEvent(new Event('resize'));
+                    }, 50);
+                }
+                if (wasPlaying && !window._sb_user_paused) {
+                    setTimeout(() => window._sb_resumeIfNeeded(), 80);
+                    setTimeout(() => window._sb_resumeIfNeeded(), 300);
+                }
+            };
+
+            // Track intentional user pause and user mute vs system/autoplay transitions
+            document.addEventListener('click', (e) => {
+                const fsBtn = e.target.closest('.ytp-fullscreen-button, .ytm-fullscreen-button, .fullscreen-icon, button[aria-label*="ullscreen"], button[aria-label*="näyttö"], button[aria-label*="Exit full screen"]');
+                if (fsBtn) {
+                    window._sb_guardTransition(2200);
+                    return;
+                }
+                const unmuteBtn = e.target.closest('.ytp-unmute, .ytm-unmute-button');
+                if (unmuteBtn) {
+                    window._sb_user_muted = false;
+                    return;
+                }
+                const muteBtn = e.target.closest('.ytp-mute-button, .ytm-mute-button, button[aria-label*="Mute"], button[aria-label*="mute"], button[aria-label*="Mykist"]');
+                if (muteBtn) {
+                    const label = (muteBtn.getAttribute('aria-label') || '').toLowerCase();
+                    if (label.includes('unmute') || label.includes('poista mykistys')) {
+                        window._sb_user_muted = false;
+                    } else {
+                        const v = document.querySelector('video');
+                        window._sb_user_muted = v ? !v.muted : true;
+                    }
+                    return;
+                }
+                const pauseBtn = e.target.closest('.ytp-play-button, .ytm-play-button, .icon-play-pause, .player-control-play-pause-icon, .player-controls-middle button, button[aria-label*="Pause"], button[aria-label*="pause"], button[aria-label*="Play"], button[aria-label*="play"]');
+                if (pauseBtn) {
+                    window._sb_last_pause_click = Date.now();
+                    return;
+                }
+            }, true);
+
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'k' || e.key === 'K' || e.key === ' ' || e.key === 'MediaPlayPause' || e.key === 'MediaPause') {
+                    window._sb_last_pause_click = Date.now();
+                } else if (e.key === 'm' || e.key === 'M') {
+                    const v = document.querySelector('video');
+                    window._sb_user_muted = v ? !v.muted : !window._sb_user_muted;
+                }
+            }, true);
+
+            ['fullscreenchange', 'webkitfullscreenchange', 'resize', 'orientationchange'].forEach(evt => {
+                window.addEventListener(evt, () => {
+                    window._sb_guardTransition(2000);
+                    setTimeout(() => window._sb_resumeIfNeeded(), 150);
+                    setTimeout(() => window._sb_resumeIfNeeded(), 450);
+                }, true);
+                document.addEventListener(evt, () => {
+                    window._sb_guardTransition(2000);
+                    setTimeout(() => window._sb_resumeIfNeeded(), 150);
+                }, true);
+            });
+
+            function isWatchUrl(rawUrl) {
+                if (!rawUrl) return false;
+                try {
+                    const u = new URL(rawUrl, window.location.origin);
+                    const host = u.hostname.toLowerCase();
+                    if (host === 'youtu.be') return u.pathname.length > 1;
+                    if (!host.includes('youtube.com')) return false;
+                    return u.pathname === '/watch' || u.pathname.startsWith('/watch/') || (u.searchParams.has('v') && u.pathname !== '/shorts');
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            function isYouTubeBrowseUrl(rawUrl) {
+                if (!rawUrl) return false;
+                try {
+                    const u = new URL(rawUrl, window.location.origin);
+                    if (!u.hostname.toLowerCase().includes('youtube.com')) return false;
+                    if (isWatchUrl(rawUrl)) return false;
+                    const p = u.pathname;
+                    return p === '/' || p.startsWith('/results') || p.startsWith('/@') || p.startsWith('/channel/') ||
+                           p.startsWith('/c/') || p.startsWith('/user/') || p.startsWith('/feed/') ||
+                           p.startsWith('/playlist') || p.startsWith('/shorts') || p.startsWith('/gaming') ||
+                           p.startsWith('/podcasts');
+                } catch (e) {
+                    return false;
+                }
+            }
+
+            function resolveUrl(rawUrl) {
+                try {
+                    return new URL(rawUrl, window.location.origin).href;
+                } catch (e) {
+                    return rawUrl;
+                }
+            }
+
+            function interceptClicks() {
+                document.addEventListener('click', (e) => {
+                    const shareButton = e.target.closest('button[aria-label*="Share"], button[aria-label*="Jaa"], .ytm-share-button, .share-panel-service-button, .yt-spec-button-shape-next[aria-label*="Share"], .yt-spec-button-shape-next[aria-label*="Jaa"]');
+                    if (shareButton) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        AndroidBridge.share(window.location.href);
+                        return;
+                    }
+
+                    // Tapping YouTube logo / home link / channel / search inside watch opens in Browse & minimizes
+                    if (e.target.closest('ytm-menu-renderer, .ytm-menu-renderer')) return;
+                    const anchor = e.target.closest('a[href]');
+                    if (anchor) {
+                        const href = anchor.getAttribute('href');
+                        if (href && isYouTubeBrowseUrl(href)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.stopImmediatePropagation();
+                            AndroidBridge.openBrowse(resolveUrl(href));
+                        }
+                    }
+                }, true);
+            }
+            interceptClicks();
+
+            if (!window._sb_watch_history_wrapped) {
+                window._sb_watch_history_wrapped = true;
+                const origPush = history.pushState.bind(history);
+                history.pushState = function(state, title, url) {
+                    if (url && isYouTubeBrowseUrl(url)) {
+                        AndroidBridge.openBrowse(resolveUrl(url));
+                        return;
+                    }
+                    const res = origPush(state, title, url);
+                    AndroidBridge.onNavigationStateChanged();
+                    return res;
+                };
+            }
+
+            function removeIntentLinks() {
+                document.querySelectorAll('a[href^="intent://"], [onclick*="intent://"]').forEach(el => {
+                    el.style.display = 'none';
+                    el.remove();
+                });
+            }
+            setInterval(removeIntentLinks, 2000);
+            removeIntentLinks();
+
+            window.addEventListener('scroll', () => {
+                AndroidBridge.onScroll(window.scrollY);
+            }, { passive: true });
+
+            let dimTimeout = null;
+            function resetDimTimer() {
+                if (dimTimeout) clearTimeout(dimTimeout);
+                
+                if (document.body && document.body.classList.contains('sb-auto-dim')) {
+                    document.body.classList.remove('sb-auto-dim');
+                }
+                
+                if (window._sb_auto_dim_enabled && !window._sb_is_minimized) {
+                    dimTimeout = setTimeout(() => {
+                        if (window._sb_is_minimized) return;
+                        const video = document.querySelector('video');
+                        const isAd = !!(
+                            document.querySelector('.ad-showing') || 
+                            document.querySelector('.ad-interrupting') ||
+                            document.querySelector('.ytp-ad-player-overlay') ||
+                            document.querySelector('.ytm-ad-playability-overlay-renderer') ||
+                            document.querySelector('.ytp-ad-player-overlay-instream-info') ||
+                            document.querySelector('.ytp-ad-player-overlay-layout') ||
+                            document.querySelector('ytm-promoted-video-renderer') ||
+                            document.querySelector('.ytp-ad-image') ||
+                            document.querySelector('.ytm-promoted-sparkles-web-renderer') ||
+                            document.querySelector('.ytp-ad-skip-button-slot')
+                        );
+                        const isWatchPage = window.location.pathname.startsWith('/watch') || window.location.pathname.startsWith('/shorts');
+                        
+                        const activeEl = document.activeElement;
+                        const isTyping = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+
+                        if (isWatchPage && video && !video.paused && !isAd && !document.webkitIsFullScreen && !document.fullscreenElement && !isTyping) {
+                            document.body.classList.add('sb-auto-dim');
+                        } else if (isTyping) {
+                            resetDimTimer();
+                        }
+                    }, 15000);
+                }
+            }
+            
+            ['mousedown', 'mousemove', 'keydown', 'scroll', 'touchstart', 'touchmove', 'wheel', 'input', 'focusin'].forEach(event => {
+                document.addEventListener(event, resetDimTimer, { passive: true, capture: true });
+            });
+            window.addEventListener('popstate', resetDimTimer);
+            window.addEventListener('hashchange', resetDimTimer);
+            document.addEventListener('fullscreenchange', resetDimTimer);
+            document.addEventListener('webkitfullscreenchange', resetDimTimer);
+
+            window.resetDimTimer = resetDimTimer;
+            resetDimTimer();
+
+            function clearElement(el) {
+                while (el.firstChild) {
+                    el.removeChild(el.firstChild);
+                }
+            }
+
+            function injectSponsorBlockStyles() {
+                const styleId = 'sb-colors-style';
+                if (document.getElementById(styleId)) return;
+                const style = document.createElement('style');
+                style.id = styleId;
+                style.textContent = `
+                    :root {
+                        --sb-category-sponsor: #00d400;
+                        --sb-category-selfpromo: #ffff00;
+                        --sb-category-interaction: #cc00ff;
+                        --sb-category-intro: #00ffff;
+                        --sb-category-outro: #0202ed;
+                        --sb-category-preview: #008fd6;
+                        --sb-category-music_offtopic: #ff9900;
+                        --sb-category-poi_highlight: #ff16b0;
+                    }
+                    .sb-segment {
+                        position: absolute;
+                        height: 100%;
+                        opacity: 0.9;
+                        pointer-events: none;
+                        top: 0;
+                    }
+                `;
+                document.head.appendChild(style);
+            }
+
+            window.setSegments = function(segments) {
+                window._sb_segments = segments;
+                renderSegments();
+            };
+
+            function renderSegments() {
+                try {
+                    const segments = window._sb_segments;
+                    const video = document.querySelector('video');
+                    if (!video || !video.duration || isNaN(video.duration)) return;
+
+                    const progressBar = document.querySelector('yt-chaptered-progress-bar-line') ||
+                                        document.querySelector('yt-progress-bar-line') ||
+                                        document.querySelector('.ytProgressBarLineHost') ||
+                                        document.querySelector('.ytm-progress-bar-line') ||
+                                        document.querySelector('ytm-progress-bar');
+                    
+                    if (!progressBar) return;
+
+                    let previewBar = progressBar.querySelector('#previewbar');
+                    if (!previewBar) {
+                        previewBar = document.createElement('ul');
+                        previewBar.id = 'previewbar';
+                        previewBar.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:2147483647;list-style:none;padding:0;margin:0;';
+                        progressBar.appendChild(previewBar);
+                    }
+
+                    const renderKey = (segments ? segments.length : 0) + '_' + (video.duration ? Math.floor(video.duration) : 0);
+                    if (previewBar.dataset.renderKey === renderKey) return;
+                    previewBar.dataset.renderKey = renderKey;
+
+                    clearElement(previewBar);
+                    if (!segments || segments.length === 0) return;
+
+                    segments.forEach(function(seg) {
+                        var start = (seg.start / video.duration) * 100;
+                        var end = (seg.end / video.duration) * 100;
+                        if (seg.category === 'poi_highlight' && (end - start) < 1.5) {
+                            end = start + 1.5;
+                        }
+                        var right = 100 - end;
+                        if (start > 100) return;
+
+                        var li = document.createElement('li');
+                        li.className = 'previewbar sb-segment';
+                        li.setAttribute('sponsorblock-category', seg.category);
+                        li.style.position = 'absolute';
+                        li.style.height = '100%';
+                        li.style.left = start + '%';
+                        li.style.right = right + '%';
+                        li.style.backgroundColor = 'var(--sb-category-' + seg.category + ', #888)';
+                        li.textContent = '\u00A0'; 
+                        previewBar.appendChild(li);
+                    });
+                } catch (e) {
+                    console.error('SponsorBlock render error:', e);
+                }
+            }
+
+            function attachVideoListeners(video) {
+                if (!video || video._sb_listener_added) return;
+                video._sb_listener_added = true;
+                const reportDimensions = () => {
+                    if (video.videoWidth > 0 && video.videoHeight > 0) {
+                        AndroidBridge.onVideoDimensionsChanged(video.videoWidth, video.videoHeight);
+                    }
+                };
+                video.addEventListener('loadedmetadata', () => {
+                    reportDimensions();
+                    window._sb_ensureUnmuted();
+                });
+                video.addEventListener('resize', reportDimensions);
+                video.addEventListener('volumechange', () => {
+                    if (video.muted && !window._sb_user_muted) {
+                        window._sb_ensureUnmuted();
+                    }
+                });
+                video.addEventListener('play', () => {
+                    window._sb_user_paused = false;
+                    window._sb_ensureUnmuted();
+                });
+                video.addEventListener('playing', () => {
+                    window._sb_user_paused = false;
+                    window._sb_ensureUnmuted();
+                });
+                video.addEventListener('pause', () => {
+                    if (video.ended) return;
+                    const recentUserPause = (Date.now() - window._sb_last_pause_click) < 800;
+                    const inTransition = Date.now() < window._sb_transition_until || window._sb_pip_active;
+                    if (!recentUserPause && inTransition && !window._sb_user_paused) {
+                        setTimeout(() => {
+                            if (video.paused && !video.ended && !window._sb_user_paused) {
+                                video.play().catch(() => {});
+                            }
+                        }, 60);
+                        setTimeout(() => {
+                            if (video.paused && !video.ended && !window._sb_user_paused) {
+                                video.play().catch(() => {});
+                            }
+                        }, 280);
+                    } else {
+                        window._sb_user_paused = true;
+                    }
+                });
+                reportDimensions();
+            }
+
+            function getInfo() {
+                const video = document.querySelector('video');
+                const urlParams = new URLSearchParams(window.location.search);
+                const videoId = urlParams.get('v');
+                
+                if (video) {
+                    attachVideoListeners(video);
+                }
+
+                const isAd = !!(
+                    document.querySelector('.ad-showing') || 
+                    document.querySelector('.ad-interrupting') ||
+                    document.querySelector('.ytp-ad-player-overlay') ||
+                    document.querySelector('.ytm-ad-playability-overlay-renderer') ||
+                    document.querySelector('.ytp-ad-player-overlay-instream-info') ||
+                    document.querySelector('.ytp-ad-player-overlay-layout') ||
+                    document.querySelector('ytm-promoted-video-renderer') ||
+                    document.querySelector('.ytp-ad-image') ||
+                    document.querySelector('.ytm-promoted-sparkles-web-renderer') ||
+                    document.querySelector('.ytp-ad-skip-button-slot')
+                );
+                
+                let title = document.title || '';
+                if (title.endsWith(' - YouTube')) title = title.substring(0, title.length - 10);
+                
+                const channelEl = document.querySelector('.ytm-item-section-renderer-header .yt-core-attributed-string')
+                               || document.querySelector('.ytm-channel-name')
+                               || document.querySelector('.slim-owner-channel-name');
+                const channelName = channelEl ? (channelEl.textContent || 'YouTube').trim() : 'YouTube';
+
+                return { video, videoId, isAd, title, channelName };
+            }
+            
+            let lastVideoId = null;
+            window._sb_last_caption_video_id = null;
+            let lastTitle = null;
+            let lastChannel = null;
+            let lastIsPlaying = null;
+            let lastHref = null;
+            let lastAdTime = 0;
+            let lastRectSig = '';
+            
+            setInterval(() => {
+                try {
+                    const currentHref = window.location.href;
+                    if (currentHref !== lastHref) {
+                        lastHref = currentHref;
+                        AndroidBridge.onNavigationStateChanged();
+                    }
+
+                    const { video, videoId, isAd, title, channelName } = getInfo();
+                    window._sb_player = video;
+                    
+                    if (video && isAd) {
+                        const skipBtn = document.querySelector('.ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytm-skip-ad-button, .videoAdUiSkipButton');
+                        if (skipBtn) {
+                            try { skipBtn.click(); } catch(e) {}
+                        }
+                    }
+                    
+                    if (videoId && videoId !== lastVideoId) {
+                        lastVideoId = videoId;
+                        window._sb_video_load_ts = Date.now();
+                        window._sb_user_paused = false;
+                        window._sb_user_muted = false;
+                        AndroidBridge.onVideoIdChanged(videoId);
+                    }
+
+                    if (video && !window._sb_user_muted) {
+                        window._sb_ensureUnmuted();
+                    }
+                    if (video && video.paused && !video.ended && !window._sb_user_paused && (Date.now() - window._sb_video_load_ts < 3000)) {
+                        video.play().catch(() => {});
+                    }
+
+                    if (title !== lastTitle || channelName !== lastChannel) {
+                        lastTitle = title;
+                        lastChannel = channelName;
+                        AndroidBridge.updateMetadata(title, channelName);
+                    }
+                    
+                    let isPlaying = false;
+                    const isWatchPage = window.location.pathname.startsWith('/watch') || window.location.pathname.startsWith('/shorts') || window.location.pathname.startsWith('/live');
+                    if (video && isWatchPage) {
+                        isPlaying = !video.paused;
+                    }
+                    
+                    if (isPlaying !== lastIsPlaying) {
+                        lastIsPlaying = isPlaying;
+                        AndroidBridge.updatePlaybackState(isPlaying);
+                    }
+                    
+                    if (isAd) {
+                        lastAdTime = Date.now();
+                    }
+                    
+                    if (video && !video.paused && !isAd && (Date.now() - lastAdTime > 1500)) {
+                        AndroidBridge.onTimeUpdate(video.currentTime);
+                    }
+
+                    if (!isAd) {
+                        injectSponsorBlockStyles();
+                        renderSegments();
+                    } else {
+                        const progressBar = document.querySelector('yt-chaptered-progress-bar-line') ||
+                                            document.querySelector('.ytm-progress-bar-line') ||
+                                            document.querySelector('ytm-progress-bar');
+                        if (progressBar) {
+                            const previewBar = progressBar.querySelector('#previewbar');
+                            if (previewBar) {
+                                previewBar.innerHTML = '';
+                                delete previewBar.dataset.renderKey;
+                            }
+                        }
+                    }
+
+                    // Report player bounding rect for swipe-down gesture detection
+                    const playerEl = document.querySelector('#player-container-id') ||
+                                     document.querySelector('.player-container') ||
+                                     document.querySelector('#movie_player') ||
+                                     video;
+                    if (playerEl) {
+                        const r = playerEl.getBoundingClientRect();
+                        let modalOpen = false;
+                        const modalSelectors = [
+                            'ytm-dialog-renderer',
+                            'bottom-sheet-container',
+                            'tp-yt-paper-dialog[aria-hidden="false"]',
+                            '.ytm-bottom-sheet-layout',
+                            'ytm-upsell-dialog-renderer'
+                        ];
+                        for (let i = 0; i < modalSelectors.length && !modalOpen; i++) {
+                            const nodes = document.querySelectorAll(modalSelectors[i]);
+                            for (let j = 0; j < nodes.length; j++) {
+                                const el = nodes[j];
+                                const st = window.getComputedStyle(el);
+                                if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+                                const mr = el.getBoundingClientRect();
+                                if (mr.width > 20 && mr.height > 20) {
+                                    // Auto-dismiss app upsell dialogs whose CTA was hidden
+                                    const txt = (el.textContent || '');
+                                    if (txt.includes('Get the best experience') || txt.includes('Access all features and get a seamless experience')) {
+                                        const closeBtn = el.querySelector('button[aria-label*="Close"], button[aria-label*="Dismiss"], button[aria-label*="Sulje"], .yt-spec-button-shape-next, button');
+                                        if (closeBtn) { try { closeBtn.click(); continue; } catch(e) {} }
+                                    }
+                                    modalOpen = true;
+                                    break;
+                                }
+                            }
+                        }
+                        const sig = Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.right) + ',' + Math.round(r.bottom) + ',' + modalOpen;
+                        if (sig !== lastRectSig) {
+                            lastRectSig = sig;
+                            AndroidBridge.updatePlayerRect(r.left, r.top, r.right, r.bottom, modalOpen);
+                        }
+                    }
+                } catch (e) {
+                    console.error('SponsorBlock interval error:', e);
+                }
+            }, 250);
+            window._sb_debug = true;
+
+            function applyPreferredCaption() {
+                const lang = window._sb_preferred_lang;
+                if (!lang) return;
+
+                const player = document.getElementById('movie_player');
+                if (player && typeof player.setOption === 'function') {
+                    const { videoId } = getInfo();
+                    if (!videoId || videoId === window._sb_last_caption_video_id) return;
+
+                    const tracklist = player.getOption('captions', 'tracklist');
+                    if (tracklist && tracklist.length > 0) {
+                        const targetTrack = tracklist.find(t => t.languageCode === lang) || 
+                                           tracklist.find(t => t.languageCode.startsWith(lang));
+                        
+                        if (targetTrack) {
+                            const currentTrack = player.getOption('captions', 'track') || {};
+                            if (currentTrack.languageCode !== targetTrack.languageCode) {
+                                player.setOption('captions', 'track', {'languageCode': targetTrack.languageCode});
+                            }
+                            window._sb_last_caption_video_id = videoId;
+                        }
+                    }
+                }
+            }
+            
+            setInterval(applyPreferredCaption, 5000);
+        })();
+    """.trimIndent()
+}

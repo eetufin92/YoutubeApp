@@ -16,6 +16,7 @@ import org.json.JSONObject
 class AndroidBridge(
     private val context: Context,
     private val webView: WebView,
+    private val isWatchInstance: Boolean = true,
     private val onSkipDetected: (String, Double) -> Unit = { _, _ -> },
     private val onHighlightDetected: (Double) -> Unit = {},
     private val onOpenSettings: () -> Unit = {},
@@ -24,7 +25,13 @@ class AndroidBridge(
     private val onMetadataChanged: (String, String) -> Unit = { _, _ -> },
     private val onPlaybackStateChanged: (Boolean) -> Unit = {},
     private val onScrollChanged: (Int) -> Unit = {},
-    private val onNavigationStateChanged: () -> Unit = {}
+    private val onNavigationStateChanged: () -> Unit = {},
+    private val onOpenVideoRequested: (String) -> Unit = {},
+    private val onOpenBrowseRequested: (String) -> Unit = {},
+    private val onPlayerRectChanged: (Float, Float, Float, Float, Boolean) -> Unit = { _, _, _, _, _ -> },
+    private val onPivotBarHeightChanged: (Float) -> Unit = {},
+    private val onMinimizeRequested: () -> Unit = {},
+    private val onAccountSwitchStageChanged: (Int) -> Unit = {}
 ) {
     private val prefs = context.getSharedPreferences("sponsorblock_prefs", Context.MODE_PRIVATE)
     private val youtubeSettingsManager = YouTubeSettingsManager(context)
@@ -111,6 +118,7 @@ class AndroidBridge(
 
     @JavascriptInterface
     fun onVideoDimensionsChanged(width: Int, height: Int) {
+        if (!isWatchInstance) return
         if (width <= 0 || height <= 0) return
         
         // Trigger only on actual change to avoid log storms and unnecessary orientation requests
@@ -129,6 +137,7 @@ class AndroidBridge(
 
     @JavascriptInterface
     fun onVideoIdChanged(videoId: String) {
+        if (!isWatchInstance) return
         Log.d("AndroidBridge", "onVideoIdChanged: $videoId (current: $currentVideoId)")
         if (videoId == currentVideoId && segments.isNotEmpty()) {
             pushSegmentsToJs()
@@ -168,6 +177,7 @@ class AndroidBridge(
 
     @JavascriptInterface
     fun onTimeUpdate(currentTime: Double) {
+        if (!isWatchInstance) return
         val currentSegments = segments
         if (currentSegments.isEmpty()) return
 
@@ -208,6 +218,7 @@ class AndroidBridge(
 
     @JavascriptInterface
     fun updateMetadata(title: String, artist: String) {
+        if (!isWatchInstance) return
         lastTitle = title
         lastArtist = artist
         webView.post {
@@ -217,12 +228,13 @@ class AndroidBridge(
 
     @JavascriptInterface
     fun updatePlaybackState(isPlaying: Boolean) {
+        if (!isWatchInstance) return
         com.eetu.youtubeapp.MainActivity.currentIsPlaying = isPlaying
         com.eetu.youtubeapp.MainActivity.currentTitle = lastTitle
         com.eetu.youtubeapp.MainActivity.currentArtist = lastArtist
         
         if (!com.eetu.youtubeapp.MainActivity.isAppVisible) {
-            if (isPlaying && com.eetu.youtubeapp.MainActivity.isWatchPage) {
+            if (isPlaying && com.eetu.youtubeapp.MainActivity.isWatchActive) {
                 PlaybackService.start(context, lastTitle, lastArtist)
             } else {
                 PlaybackService.stop(context)
@@ -245,6 +257,66 @@ class AndroidBridge(
         webView.post {
             onNavigationStateChanged()
         }
+    }
+
+    @JavascriptInterface
+    fun openVideo(url: String) {
+        Log.d("AndroidBridge", "openVideo: $url")
+        webView.post {
+            onOpenVideoRequested(url)
+        }
+    }
+
+    @JavascriptInterface
+    fun openBrowse(url: String) {
+        Log.d("AndroidBridge", "openBrowse: $url")
+        webView.post {
+            onOpenBrowseRequested(url)
+        }
+    }
+
+    @JavascriptInterface
+    fun updatePlayerRect(left: Float, top: Float, right: Float, bottom: Float, modalOpen: Boolean) {
+        if (!isWatchInstance) return
+        webView.post {
+            onPlayerRectChanged(left, top, right, bottom, modalOpen)
+        }
+    }
+
+    @JavascriptInterface
+    fun updatePivotBarHeight(heightCssPx: Float) {
+        if (isWatchInstance) return
+        webView.post {
+            onPivotBarHeightChanged(heightCssPx)
+        }
+    }
+
+    @JavascriptInterface
+    fun requestMinimize() {
+        if (!isWatchInstance) return
+        webView.post {
+            onMinimizeRequested()
+        }
+    }
+
+    @JavascriptInterface
+    fun notifyAccountSwitchStage(stage: Int) {
+        if (isWatchInstance) return
+        Log.d("AndroidBridge", "notifyAccountSwitchStage: $stage")
+        webView.post {
+            onAccountSwitchStageChanged(stage)
+        }
+    }
+
+    fun resetWatchState() {
+        currentVideoId = null
+        segments = emptyList()
+        lastSkippedUuid = null
+        shownHighlights.clear()
+        lastWidth = 0
+        lastHeight = 0
+        lastTitle = null
+        lastArtist = null
     }
 
     @JavascriptInterface
