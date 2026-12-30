@@ -17,7 +17,10 @@ class YouTubeUrlRouterTest {
     @Test
     fun shortsAndBrowsePagesAreNotWatchUrls() {
         assertFalse(YouTubeUrlRouter.isWatchUrl("https://m.youtube.com/"))
+        assertFalse(YouTubeUrlRouter.isWatchUrl("https://m.youtube.com/watch"))
+        assertFalse(YouTubeUrlRouter.isWatchUrl("https://m.youtube.com/watch?v="))
         assertFalse(YouTubeUrlRouter.isWatchUrl("https://m.youtube.com/shorts/abc123"))
+        assertFalse(YouTubeUrlRouter.isWatchUrl("https://m.youtube.com/shorts/abc123?v=abc123"))
         assertFalse(YouTubeUrlRouter.isWatchUrl("https://m.youtube.com/results?search_query=kotlin"))
         assertFalse(YouTubeUrlRouter.isWatchUrl("https://m.youtube.com/@GoogleDevelopers"))
         assertFalse(YouTubeUrlRouter.isWatchUrl("https://example.com/watch?v=123"))

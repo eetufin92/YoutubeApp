@@ -20,8 +20,10 @@ object YouTubeUrlRouter {
             return path.length > 1
         }
         if (!host.contains("youtube.com")) return false
-        if (path == "/watch" || path.startsWith("/watch/")) return true
         if (path.startsWith("/shorts")) return false
+        if (path == "/watch" || path.startsWith("/watch/")) {
+            return hasQueryParam(uri.rawQuery, "v")
+        }
         return hasQueryParam(uri.rawQuery, "v")
     }
 

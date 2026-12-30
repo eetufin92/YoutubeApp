@@ -294,6 +294,57 @@ object YouTubeScripts {
                     opacity: 0 !important;
                     pointer-events: none !important;
                 }
+                html.sb-watch.sb-video-ready .ytp-spinner {
+                    display: none !important;
+                }
+                html.sb-video-zoomed body:not(.sb-miniplayer):not(.sb-pip) #player-container-id:not(:fullscreen):not(:-webkit-full-screen) {
+                    overflow: hidden !important;
+                }
+                html.sb-video-zoomed body:not(.sb-miniplayer):not(.sb-pip) .html5-video-container {
+                    position: absolute !important;
+                    inset: 0 !important;
+                    width: 100% !important;
+                    height: 100% !important;
+                }
+                html.sb-video-zoomed body:not(.sb-miniplayer):not(.sb-pip) video.html5-main-video,
+                html.sb-video-zoomed body:not(.sb-miniplayer):not(.sb-pip) video {
+                    position: absolute !important;
+                    width: var(--sb-zoom-size, 100%) !important;
+                    height: var(--sb-zoom-size, 100%) !important;
+                    left: var(--sb-zoom-left, 0%) !important;
+                    top: var(--sb-zoom-top, 0%) !important;
+                    max-width: none !important;
+                    max-height: none !important;
+                    object-fit: contain !important;
+                    transform: none !important;
+                    z-index: 10 !important;
+                }
+                html.sb-video-zoomed #cinematics,
+                html.sb-video-zoomed .ytp-cinematics-canvas,
+                html.sb-video-zoomed .ytm-cinematics-container {
+                    display: none !important;
+                }
+                .sb-zoom-badge {
+                    position: absolute;
+                    top: 14px;
+                    left: 50%;
+                    transform: translateX(-50%);
+                    background: rgba(0, 0, 0, 0.72);
+                    color: #fff;
+                    font-family: Roboto, Arial, sans-serif;
+                    font-size: 13px;
+                    font-weight: 500;
+                    padding: 6px 14px;
+                    border-radius: 16px;
+                    z-index: 2147483646;
+                    pointer-events: none;
+                    opacity: 0;
+                    transition: opacity 0.2s ease;
+                    white-space: nowrap;
+                }
+                .sb-zoom-badge.visible {
+                    opacity: 1;
+                }
             `;
 
             if (document.body) {
@@ -350,7 +401,9 @@ object YouTubeScripts {
                     const host = u.hostname.toLowerCase();
                     if (host === 'youtu.be') return u.pathname.length > 1;
                     if (!host.includes('youtube.com')) return false;
-                    return u.pathname === '/watch' || u.pathname.startsWith('/watch/') || (u.searchParams.has('v') && u.pathname !== '/shorts');
+                    if (u.pathname.startsWith('/shorts')) return false;
+                    const v = u.searchParams.get('v');
+                    return !!(v && v.length > 0);
                 } catch (e) {
                     return false;
                 }
@@ -406,7 +459,16 @@ object YouTubeScripts {
                 if (!el) return;
                 const inner = el.querySelector && el.querySelector('a[href], button, [role="button"], [role="link"]');
                 const target = inner || el;
-                try { target.click(); } catch (e) { try { el.click(); } catch (e2) {} }
+                try {
+                    target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+                    target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+                    target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true }));
+                    target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+                    target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+                    target.click();
+                } catch (e) {
+                    try { el.click(); } catch (e2) {}
+                }
             }
 
             function isAnySwitcherDialogVisible() {
@@ -436,13 +498,13 @@ object YouTubeScripts {
                     return;
                 }
 
-                const candidates = Array.from(document.querySelectorAll('a[href], button, [role="menuitem"], [role="button"], [role="link"], ytm-setting-item-renderer, ytm-compact-link-renderer, yt-list-item-view-model, tp-yt-paper-item'));
+                const candidates = Array.from(document.querySelectorAll('a[href], button, [role="menuitem"], [role="button"], [role="link"], ytm-setting-item-renderer, ytm-compact-link-renderer, yt-list-item-view-model, tp-yt-paper-item, .setting-item'));
                 for (const el of candidates) {
                     if (el.id === 'sb-you-switch-btn') continue;
                     const href = (el.getAttribute && el.getAttribute('href')) || '';
                     const text = (el.textContent || '').trim().toLowerCase();
                     const label = ((el.getAttribute && el.getAttribute('aria-label')) || '').toLowerCase();
-                    if (href.includes('AccountChooser') || href.includes('channel_switcher') ||
+                    if (href.includes('AccountChooser') || href.includes('channel_switcher') || href.includes('switch_account') ||
                         text.includes('switch account') || text.includes('vaihda tili') ||
                         label.includes('switch account') || label.includes('vaihda tili')) {
                         window._sb_auto_switch_until = 0;
@@ -458,18 +520,16 @@ object YouTubeScripts {
                     }
                 }
 
-                // Intermediate "Account" or "Settings" item on You / select_site page
-                for (const el of candidates) {
-                    if (el.id === 'sb-you-switch-btn') continue;
-                    const href = (el.getAttribute && el.getAttribute('href')) || '';
-                    const text = (el.textContent || '').trim().toLowerCase();
-                    if ((path.startsWith('/feed/you') || path.startsWith('/feed/library')) && (href.includes('/select_site') || text === 'settings' || text === 'asetukset')) {
-                        clickInteractiveElement(el);
-                        return;
-                    }
-                    if (path.startsWith('/select_site') && (href === '/account' || href.startsWith('/account?') || text === 'account' || text === 'accounts' || text.startsWith('tili'))) {
-                        clickInteractiveElement(el);
-                        return;
+                // Only click "Settings" if triggered from the You tab; stay on /select_site until Switch account renders
+                if (path.startsWith('/feed/you') || path.startsWith('/feed/library')) {
+                    for (const el of candidates) {
+                        if (el.id === 'sb-you-switch-btn') continue;
+                        const href = (el.getAttribute && el.getAttribute('href')) || '';
+                        const text = (el.textContent || '').trim().toLowerCase();
+                        if (href.includes('/select_site') || text === 'settings' || text === 'asetukset') {
+                            clickInteractiveElement(el);
+                            return;
+                        }
                     }
                 }
             }
@@ -522,7 +582,7 @@ object YouTubeScripts {
                     try {
                         AndroidBridge.requestSwitchAccount();
                     } catch (err) {
-                        window.location.href = 'https://m.youtube.com/account';
+                        window.location.href = 'https://m.youtube.com/select_site';
                     }
                 });
                 if (host.tagName && host.tagName.toLowerCase().includes('header')) {
@@ -542,6 +602,33 @@ object YouTubeScripts {
                 });
             }
             setInterval(enforceBrowseMutePolicy, 300);
+
+            // Distinguish real taps from scroll/fling gestures so scrolling feeds never opens Watch
+            let touchStartX = 0;
+            let touchStartY = 0;
+            let touchMoved = false;
+            window._sb_last_browse_tap = 0;
+            document.addEventListener('touchstart', (e) => {
+                if (e.touches && e.touches.length === 1) {
+                    touchStartX = e.touches[0].clientX;
+                    touchStartY = e.touches[0].clientY;
+                    touchMoved = false;
+                } else {
+                    touchMoved = true;
+                }
+            }, { passive: true, capture: true });
+            document.addEventListener('touchmove', (e) => {
+                if (!touchMoved && e.touches && e.touches.length === 1) {
+                    if (Math.abs(e.touches[0].clientX - touchStartX) > 14 || Math.abs(e.touches[0].clientY - touchStartY) > 14) {
+                        touchMoved = true;
+                    }
+                }
+            }, { passive: true, capture: true });
+            document.addEventListener('touchend', () => {
+                if (!touchMoved) {
+                    window._sb_last_browse_tap = Date.now();
+                }
+            }, { passive: true, capture: true });
 
             // Intercept share button, video links, and brand-account switch clicks
             document.addEventListener('click', (e) => {
@@ -585,6 +672,10 @@ object YouTubeScripts {
                 if (anchor) {
                     const href = anchor.getAttribute('href');
                     if (href && isWatchUrl(href)) {
+                        if (!e.isTrusted || touchMoved) {
+                            return;
+                        }
+                        window._sb_last_browse_tap = Date.now();
                         e.preventDefault();
                         e.stopPropagation();
                         e.stopImmediatePropagation();
@@ -601,14 +692,15 @@ object YouTubeScripts {
                 }
             }, true);
 
-            // Intercept SPA pushState / replaceState navigations to /watch
+            // Intercept SPA pushState navigations to /watch only when backed by a real recent tap (never during scroll)
             if (!window._sb_history_wrapped) {
                 window._sb_history_wrapped = true;
                 const origPush = history.pushState.bind(history);
                 const origReplace = history.replaceState.bind(history);
 
                 history.pushState = function(state, title, url) {
-                    if (url && isWatchUrl(url)) {
+                    const hasRecentTap = (Date.now() - window._sb_last_browse_tap) < 1500 && !touchMoved;
+                    if (url && isWatchUrl(url) && hasRecentTap) {
                         window._sb_pauseBrowseVideos();
                         AndroidBridge.openVideo(resolveUrl(url));
                         return;
@@ -619,25 +711,11 @@ object YouTubeScripts {
                 };
 
                 history.replaceState = function(state, title, url) {
-                    if (url && isWatchUrl(url)) {
-                        window._sb_pauseBrowseVideos();
-                        AndroidBridge.openVideo(resolveUrl(url));
-                        return;
-                    }
                     const res = origReplace(state, title, url);
                     AndroidBridge.onNavigationStateChanged();
                     return res;
                 };
             }
-
-            window.addEventListener('yt-navigate-start', (e) => {
-                const detailUrl = e && e.detail && e.detail.url;
-                if (detailUrl && isWatchUrl(detailUrl)) {
-                    e.preventDefault();
-                    window._sb_pauseBrowseVideos();
-                    AndroidBridge.openVideo(resolveUrl(detailUrl));
-                }
-            }, true);
 
             function removeIntentLinks() {
                 document.querySelectorAll('a[href^="intent://"], [onclick*="intent://"]').forEach(el => {
@@ -665,7 +743,7 @@ object YouTubeScripts {
                         window._sb_account_picked_at = 0;
                         window._sb_switch_dialog_until = 0;
                         if (p.startsWith('/select_site') || p.startsWith('/account') || p.startsWith('/feed/you') || p.startsWith('/feed/library')) {
-                            try { AndroidBridge.notifyAccountSwitchStage(0); } catch (err) {}
+                            try { AndroidBridge.notifyAccountSwitchStage(3); } catch (err) {}
                             window.location.href = 'https://m.youtube.com/';
                         }
                     }
@@ -675,8 +753,8 @@ object YouTubeScripts {
                 if (href !== lastHref) {
                     lastHref = href;
                     AndroidBridge.onNavigationStateChanged();
-                    // Safety net: if YouTube somehow navigated browseWebView to /watch, redirect to Watch and go back
-                    if (isWatchUrl(href)) {
+                    // Safety net: only redirect /watch if backed by a recent tap
+                    if (isWatchUrl(href) && (Date.now() - window._sb_last_browse_tap) < 2500) {
                         window._sb_pauseBrowseVideos();
                         AndroidBridge.openVideo(href);
                         if (history.length > 1) history.back();
@@ -727,6 +805,7 @@ object YouTubeScripts {
                     const recentUserPause = (Date.now() - window._sb_last_pause_click) < 800;
                     const inTransition = Date.now() < window._sb_transition_until || window._sb_pip_active;
                     if (!recentUserPause && !window._sb_user_paused && inTransition && !this.ended) {
+                        if (window._sb_schedulePlayerSync) window._sb_schedulePlayerSync();
                         return;
                     }
                     return origPause.apply(this, arguments);
@@ -794,15 +873,327 @@ object YouTubeScripts {
                 window._sb_transition_until = Math.max(window._sb_transition_until, Date.now() + dur);
             };
 
+            let lastPlayerSyncAt = 0;
+            window._sb_schedulePlayerSync = function() {
+                const now = Date.now();
+                if (now - lastPlayerSyncAt < 450) return;
+                lastPlayerSyncAt = now;
+                setTimeout(() => {
+                    window._sb_resumeIfNeeded();
+                }, 40);
+            };
+
             window._sb_resumeIfNeeded = function() {
                 const v = document.querySelector('video');
-                if (v && v.paused && !v.ended && !window._sb_user_paused) {
+                if (!v || v.ended || window._sb_user_paused) return;
+                if (v.paused) {
                     v.play().catch(() => {});
+                }
+                const player = document.getElementById('movie_player');
+                if (player && typeof player.playVideo === 'function') {
+                    try {
+                        const state = typeof player.getPlayerState === 'function' ? player.getPlayerState() : -1;
+                        if (v.paused || state === 2 || state === 5 || state === -1) {
+                            player.playVideo();
+                        }
+                    } catch (e) {}
                 }
             };
 
+            window._sb_refreshCaptions = function() {
+                const player = document.getElementById('movie_player');
+                if (!player || typeof player.getOption !== 'function' || typeof player.setOption !== 'function') return;
+                try {
+                    const track = player.getOption('captions', 'track');
+                    if (track && track.languageCode) {
+                        player.setOption('captions', 'track', {});
+                        setTimeout(() => {
+                            try { player.setOption('captions', 'track', track); } catch (e) {}
+                        }, 60);
+                    }
+                } catch (e) {}
+            };
+
+            window._sb_video_zoom = 1.0;
+            let zoomBadgeTimer = null;
+
+            function getFillScale() {
+                const v = document.querySelector('video');
+                const container = document.querySelector('#movie_player') || document.querySelector('#player-container-id');
+                if (!v || !container || !v.videoWidth || !v.videoHeight) return 1.15;
+                const r = container.getBoundingClientRect();
+                if (!r.width || !r.height) return 1.15;
+                const vRatio = v.videoWidth / v.videoHeight;
+                const cRatio = r.width / r.height;
+                const ratio = Math.max(cRatio / vRatio, vRatio / cRatio);
+                return Math.min(2.5, Math.max(1.0, ratio));
+            }
+
+            function showZoomBadge(text) {
+                const host = document.querySelector('#movie_player') || document.querySelector('#player-container-id');
+                if (!host) return;
+                let badge = host.querySelector('.sb-zoom-badge');
+                if (!badge) {
+                    badge = document.createElement('div');
+                    badge.className = 'sb-zoom-badge';
+                    host.appendChild(badge);
+                }
+                badge.textContent = text;
+                badge.classList.add('visible');
+                if (zoomBadgeTimer) clearTimeout(zoomBadgeTimer);
+                zoomBadgeTimer = setTimeout(() => {
+                    badge.classList.remove('visible');
+                }, 1100);
+            }
+
+            function getZoomContainer() {
+                const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                return (v && v.closest && v.closest('.html5-video-container')) ||
+                       document.querySelector('#movie_player') ||
+                       document.querySelector('#player-container-id');
+            }
+
+            function applyVideoZoom(scale, panXPct, panYPct, labelText) {
+                const clamped = Math.min(3.0, Math.max(1.0, scale));
+                window._sb_video_zoom = clamped;
+                const isZoomed = clamped > 1.005;
+                const maxPan = isZoomed ? (clamped - 1.0) * 50.0 : 0.0;
+                const clampedPanX = isZoomed ? Math.min(maxPan, Math.max(-maxPan, panXPct || 0)) : 0.0;
+                const clampedPanY = isZoomed ? Math.min(maxPan, Math.max(-maxPan, panYPct || 0)) : 0.0;
+                window._sb_zoom_pan_x = clampedPanX;
+                window._sb_zoom_pan_y = clampedPanY;
+                document.documentElement.classList.toggle('sb-video-zoomed', isZoomed);
+                if (isZoomed) {
+                    const sizePct = (clamped * 100).toFixed(2) + '%';
+                    const leftPct = (((1.0 - clamped) * 50.0) + clampedPanX).toFixed(2) + '%';
+                    const topPct = (((1.0 - clamped) * 50.0) + clampedPanY).toFixed(2) + '%';
+                    document.documentElement.style.setProperty('--sb-zoom-size', sizePct);
+                    document.documentElement.style.setProperty('--sb-zoom-left', leftPct);
+                    document.documentElement.style.setProperty('--sb-zoom-top', topPct);
+                } else {
+                    document.documentElement.style.removeProperty('--sb-zoom-size');
+                    document.documentElement.style.removeProperty('--sb-zoom-left');
+                    document.documentElement.style.removeProperty('--sb-zoom-top');
+                }
+                if (labelText) {
+                    showZoomBadge(labelText);
+                }
+            }
+
+            window._sb_resetVideoZoom = function() {
+                applyVideoZoom(1.0, 0, 0, null);
+            };
+
+            let pinchActive = false;
+            let pinchStartDist = 0;
+            let pinchStartScale = 1.0;
+            let pinchPrevMidX = 0;
+            let pinchPrevMidY = 0;
+            let pinchScaleChanged = false;
+            let pinchSuppressUntil = 0;
+            let prePinchPlaybackRate = 1.0;
+            let lastSingleTouchTarget = null;
+            let lastSinglePointerId = null;
+            let synthesizingCancel = false;
+            let synthesizingRateRestore = false;
+
+            function touchDist(t0, t1) {
+                return Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+            }
+
+            function isTargetInPlayer(target) {
+                if (document.fullscreenElement || document.webkitFullscreenElement) return true;
+                return !!(target && target.closest && target.closest('#player-container-id, .player-container, #movie_player, .html5-video-player, video'));
+            }
+
+            function restorePrePinchPlaybackRate() {
+                if (synthesizingRateRestore) return;
+                const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                if (!v || Math.abs(v.playbackRate - prePinchPlaybackRate) < 0.01) return;
+                synthesizingRateRestore = true;
+                try {
+                    v.playbackRate = prePinchPlaybackRate;
+                    const mp = document.querySelector('#movie_player');
+                    if (mp && typeof mp.setPlaybackRate === 'function') {
+                        mp.setPlaybackRate(prePinchPlaybackRate);
+                    }
+                } catch (_) {}
+                setTimeout(() => { synthesizingRateRestore = false; }, 0);
+            }
+
+            function cancelYouTubeHoldGesture() {
+                if (!lastSingleTouchTarget || synthesizingCancel) return;
+                synthesizingCancel = true;
+                try {
+                    if (lastSinglePointerId !== null && typeof PointerEvent === 'function') {
+                        lastSingleTouchTarget.dispatchEvent(new PointerEvent('pointercancel', {
+                            bubbles: true,
+                            cancelable: false,
+                            pointerId: lastSinglePointerId,
+                            pointerType: 'touch'
+                        }));
+                    }
+                    lastSingleTouchTarget.dispatchEvent(new Event('touchcancel', {
+                        bubbles: true,
+                        cancelable: false
+                    }));
+                } catch (_) {}
+                synthesizingCancel = false;
+            }
+
+            function initPinchFrame(t0, t1) {
+                pinchActive = true;
+                pinchScaleChanged = false;
+                pinchSuppressUntil = Date.now() + 900;
+                pinchStartDist = Math.max(10, touchDist(t0, t1));
+                pinchStartScale = window._sb_video_zoom || 1.0;
+                pinchPrevMidX = (t0.clientX + t1.clientX) * 0.5;
+                pinchPrevMidY = (t0.clientY + t1.clientY) * 0.5;
+            }
+
+            document.addEventListener('pointerdown', (e) => {
+                if (!e.isTrusted || synthesizingCancel) return;
+                if (window._sb_is_minimized || window._sb_pip_active) return;
+                if (!isTargetInPlayer(e.target)) return;
+                if (e.isPrimary) {
+                    lastSinglePointerId = e.pointerId;
+                    lastSingleTouchTarget = e.target;
+                }
+                if (!e.isPrimary || pinchActive || Date.now() < pinchSuppressUntil) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }
+            }, { passive: false, capture: true });
+
+            ['pointermove', 'pointerup', 'click', 'contextmenu'].forEach((evtName) => {
+                document.addEventListener(evtName, (e) => {
+                    if (!e.isTrusted || synthesizingCancel) return;
+                    if (!pinchActive && Date.now() >= pinchSuppressUntil) return;
+                    if (!isTargetInPlayer(e.target)) return;
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                }, { passive: false, capture: true });
+            });
+
+            document.addEventListener('ratechange', (e) => {
+                if (!pinchActive && Date.now() >= pinchSuppressUntil) return;
+                if (e.target && e.target.tagName === 'VIDEO') {
+                    restorePrePinchPlaybackRate();
+                }
+            }, true);
+
+            document.addEventListener('touchstart', (e) => {
+                if (!e.isTrusted || synthesizingCancel) return;
+                if (window._sb_is_minimized || window._sb_pip_active) return;
+                if (!e.touches) return;
+                if (e.touches.length === 1 && Date.now() >= pinchSuppressUntil) {
+                    if (isTargetInPlayer(e.target)) {
+                        lastSingleTouchTarget = e.target;
+                        const v = document.querySelector('video.html5-main-video') || document.querySelector('video');
+                        prePinchPlaybackRate = (v && v.playbackRate) ? v.playbackRate : 1.0;
+                    }
+                    return;
+                }
+                if (e.touches.length >= 2) {
+                    if (isTargetInPlayer(e.target)) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                        cancelYouTubeHoldGesture();
+                        restorePrePinchPlaybackRate();
+                        initPinchFrame(e.touches[0], e.touches[1]);
+                    }
+                }
+            }, { passive: false, capture: true });
+
+            document.addEventListener('touchmove', (e) => {
+                if (!e.isTrusted) return;
+                if (!pinchActive) {
+                    if (Date.now() < pinchSuppressUntil && isTargetInPlayer(e.target)) {
+                        e.preventDefault();
+                        e.stopImmediatePropagation();
+                    }
+                    return;
+                }
+                if (!e.touches || e.touches.length < 2) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                pinchSuppressUntil = Date.now() + 900;
+                restorePrePinchPlaybackRate();
+
+                const prevScale = window._sb_video_zoom || 1.0;
+                const prevPanX = window._sb_zoom_pan_x || 0;
+                const prevPanY = window._sb_zoom_pan_y || 0;
+
+                const dist = touchDist(e.touches[0], e.touches[1]);
+                const rawScale = pinchStartScale * (dist / pinchStartDist);
+                const clamped = Math.min(3.0, Math.max(1.0, rawScale));
+                if (Math.abs(clamped - pinchStartScale) > 0.03) {
+                    pinchScaleChanged = true;
+                }
+
+                const midX = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+                const midY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+                const container = getZoomContainer();
+                const rect = container ? container.getBoundingClientRect() : null;
+                let panX = prevPanX;
+                let panY = prevPanY;
+                if (rect && rect.width > 10 && rect.height > 10) {
+                    const relXPct = ((pinchPrevMidX - (rect.left + rect.width * 0.5)) / rect.width) * 100;
+                    const relYPct = ((pinchPrevMidY - (rect.top + rect.height * 0.5)) / rect.height) * 100;
+                    const ratio = clamped / Math.max(1.0, prevScale);
+                    const dMidXPct = ((midX - pinchPrevMidX) / rect.width) * 100;
+                    const dMidYPct = ((midY - pinchPrevMidY) / rect.height) * 100;
+                    panX = (prevPanX - relXPct) * ratio + relXPct + dMidXPct;
+                    panY = (prevPanY - relYPct) * ratio + relYPct + dMidYPct;
+                }
+                pinchPrevMidX = midX;
+                pinchPrevMidY = midY;
+
+                const fillScale = getFillScale();
+                let label = clamped.toFixed(1) + '\u00D7';
+                if (clamped <= 1.05) {
+                    label = 'Original';
+                } else if (fillScale > 1.08 && Math.abs(clamped - fillScale) < 0.06) {
+                    label = 'Zoomed to fill';
+                }
+                applyVideoZoom(clamped, panX, panY, pinchScaleChanged ? label : null);
+            }, { passive: false, capture: true });
+
+            function finishPinch(e) {
+                if (!e.isTrusted || synthesizingCancel) return;
+                if (!pinchActive) return;
+                pinchSuppressUntil = Date.now() + 600;
+                restorePrePinchPlaybackRate();
+                if (e.touches && e.touches.length === 2) {
+                    initPinchFrame(e.touches[0], e.touches[1]);
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    return;
+                }
+                if (!e.touches || e.touches.length < 2) {
+                    pinchActive = false;
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    const current = window._sb_video_zoom || 1.0;
+                    const fillScale = getFillScale();
+                    if (current < 1.08) {
+                        applyVideoZoom(1.0, 0, 0, 'Original');
+                    } else if (pinchScaleChanged && fillScale > 1.08 && Math.abs(current - fillScale) < 0.08) {
+                        applyVideoZoom(fillScale, window._sb_zoom_pan_x || 0, window._sb_zoom_pan_y || 0, 'Zoomed to fill');
+                    }
+                    setTimeout(restorePrePinchPlaybackRate, 80);
+                }
+            }
+            document.addEventListener('touchend', finishPinch, { passive: false, capture: true });
+            document.addEventListener('touchcancel', finishPinch, { passive: false, capture: true });
+
             window._sb_setPipMode = function(enabled) {
                 window._sb_pip_active = !!enabled;
+                if (enabled) window._sb_resetVideoZoom();
                 window._sb_guardTransition(2400);
                 if (enabled) {
                     window.scrollTo(0, 0);
@@ -813,7 +1204,16 @@ object YouTubeScripts {
                     document.documentElement.classList.remove('sb-pip');
                     document.body.classList.remove('sb-pip');
                     if (!window._sb_is_minimized) {
-                        setTimeout(() => window.dispatchEvent(new Event('resize')), 50);
+                        setTimeout(() => window.dispatchEvent(new Event('resize')), 80);
+                        setTimeout(() => {
+                            window.dispatchEvent(new Event('resize'));
+                            window._sb_refreshCaptions();
+                            window._sb_resumeIfNeeded();
+                        }, 360);
+                        setTimeout(() => {
+                            window._sb_refreshCaptions();
+                            window._sb_resumeIfNeeded();
+                        }, 800);
                     }
                 }
                 setTimeout(() => window._sb_resumeIfNeeded(), 80);
@@ -827,6 +1227,7 @@ object YouTubeScripts {
                 const v = document.querySelector('video');
                 const wasPlaying = v ? (!v.paused && !v.ended) : !window._sb_user_paused;
                 if (enabled) {
+                    window._sb_resetVideoZoom();
                     window._sb_saved_scroll_y = window.scrollY || 0;
                     window.scrollTo(0, 0);
                     document.documentElement.classList.add('sb-miniplayer');
@@ -906,7 +1307,9 @@ object YouTubeScripts {
                     const host = u.hostname.toLowerCase();
                     if (host === 'youtu.be') return u.pathname.length > 1;
                     if (!host.includes('youtube.com')) return false;
-                    return u.pathname === '/watch' || u.pathname.startsWith('/watch/') || (u.searchParams.has('v') && u.pathname !== '/shorts');
+                    if (u.pathname.startsWith('/shorts')) return false;
+                    const v = u.searchParams.get('v');
+                    return !!(v && v.length > 0);
                 } catch (e) {
                     return false;
                 }
@@ -1155,6 +1558,10 @@ object YouTubeScripts {
                 video.addEventListener('playing', () => {
                     window._sb_user_paused = false;
                     window._sb_ensureUnmuted();
+                    if (video.readyState >= 3) document.documentElement.classList.add('sb-video-ready');
+                });
+                video.addEventListener('waiting', () => {
+                    document.documentElement.classList.remove('sb-video-ready');
                 });
                 video.addEventListener('pause', () => {
                     if (video.ended) return;
@@ -1243,14 +1650,23 @@ object YouTubeScripts {
                         window._sb_video_load_ts = Date.now();
                         window._sb_user_paused = false;
                         window._sb_user_muted = false;
+                        window._sb_resetVideoZoom();
                         AndroidBridge.onVideoIdChanged(videoId);
                     }
 
                     if (video && !window._sb_user_muted) {
                         window._sb_ensureUnmuted();
                     }
-                    if (video && video.paused && !video.ended && !window._sb_user_paused && (Date.now() - window._sb_video_load_ts < 3000)) {
-                        video.play().catch(() => {});
+                    document.documentElement.classList.toggle('sb-video-ready', !!(video && !video.paused && video.readyState >= 3));
+                    if (video && !video.ended && !window._sb_user_paused) {
+                        if (video.paused && (Date.now() - window._sb_video_load_ts < 3000)) {
+                            window._sb_resumeIfNeeded();
+                        } else if (!video.paused && (window._sb_pip_active || Date.now() < window._sb_transition_until)) {
+                            const mp = document.getElementById('movie_player');
+                            if (mp && typeof mp.getPlayerState === 'function' && mp.getPlayerState() === 2) {
+                                window._sb_schedulePlayerSync();
+                            }
+                        }
                     }
 
                     if (title !== lastTitle || channelName !== lastChannel) {

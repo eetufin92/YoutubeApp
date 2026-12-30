@@ -18,11 +18,13 @@ import kotlin.math.abs
 class WatchSwipeContainer(context: Context) : FrameLayout(context) {
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
     private val density = context.resources.displayMetrics.density
+    private val dragTriggerSlop = maxOf(touchSlop * 2.5f, 24f * density)
 
     var isInteractive: Boolean = true
     var isDragEnabled: Boolean = false
     var modalOpen: Boolean = false
     var maxDragDistancePx: Float = 800f
+    var canContentScrollUp: () -> Boolean = { false }
 
     private val playerRectPx = RectF()
 
@@ -66,7 +68,7 @@ class WatchSwipeContainer(context: Context) : FrameLayout(context) {
             MotionEvent.ACTION_DOWN -> {
                 isDragging = false
                 touchInPlayer = false
-                if (ev.pointerCount == 1) {
+                if (ev.pointerCount == 1 && !canContentScrollUp()) {
                     val effectiveRect = if (!playerRectPx.isEmpty) {
                         playerRectPx
                     } else {
@@ -86,12 +88,20 @@ class WatchSwipeContainer(context: Context) : FrameLayout(context) {
                     }
                 }
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                touchInPlayer = false
+                return false
+            }
             MotionEvent.ACTION_MOVE -> {
-                if (!touchInPlayer || ev.pointerCount > 1) return false
+                if (!touchInPlayer || ev.pointerCount > 1 || canContentScrollUp()) {
+                    touchInPlayer = false
+                    return false
+                }
                 val dx = ev.x - downX
                 val dy = ev.y - downY
-                if (dy > touchSlop && dy > abs(dx) * 1.25f) {
+                if (dy > dragTriggerSlop && dy > abs(dx) * 1.6f) {
                     isDragging = true
+                    downRawY = ev.rawY
                     lastProgress = 0f
                     velocityTracker?.recycle()
                     velocityTracker = VelocityTracker.obtain()?.apply {

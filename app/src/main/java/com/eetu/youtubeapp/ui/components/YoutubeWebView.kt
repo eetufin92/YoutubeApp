@@ -156,6 +156,7 @@ fun YoutubeWebView(
     var watchTitle by remember { mutableStateOf("") }
     var watchArtist by remember { mutableStateOf("") }
     var watchIsPlaying by remember { mutableStateOf(false) }
+    var watchScrollY by remember { mutableIntStateOf(0) }
 
     val hasActiveWatch = watchUrl != null
 
@@ -221,6 +222,7 @@ fun YoutubeWebView(
         watchTitle = ""
         watchArtist = ""
         watchIsPlaying = false
+        watchScrollY = 0
         watchWebView?.evaluateJavascript(
             "window._sb_user_paused = false; if(window._sb_setMiniplayerMode) window._sb_setMiniplayerMode(false);",
             null
@@ -272,15 +274,25 @@ fun YoutubeWebView(
 
     fun isPostSwitchLandingUrl(url: String?): Boolean = YouTubeUrlRouter.isPostSwitchLandingUrl(url)
 
+    fun syncSecondaryWatchAfterAccountSwitch() {
+        watchBridgeRef?.resetWatchState()
+        val activeUrl = watchUrl
+        if (activeUrl != null) {
+            watchWebView?.loadUrl(activeUrl)
+        } else {
+            watchWebView?.loadUrl("about:blank")
+        }
+    }
+
     fun startSwitchAccountFlow() {
         val wv = browseWebView ?: return
         sawAccountAuthFlowAtMs = 0L
         autoSwitchArmedUntilMs = System.currentTimeMillis() + 8000L
         val current = wv.url ?: ""
-        if (current.contains("/account")) {
+        if (current.contains("/select_site")) {
             wv.evaluateJavascript("if(window._sb_armSwitchAccount) window._sb_armSwitchAccount();", null)
         } else {
-            wv.loadUrl("$HOME_URL/account")
+            wv.loadUrl("$HOME_URL/select_site")
         }
     }
 
@@ -580,6 +592,8 @@ fun YoutubeWebView(
             onScrollChanged = { y ->
                 if (!isWatchInstance) {
                     browseScrollY = y
+                } else {
+                    watchScrollY = y
                 }
             },
             onNavigationStateChanged = {
@@ -603,6 +617,11 @@ fun YoutubeWebView(
                 when (stage) {
                     0 -> sawAccountAuthFlowAtMs = 0L
                     2 -> sawAccountAuthFlowAtMs = System.currentTimeMillis()
+                    3 -> {
+                        sawAccountAuthFlowAtMs = 0L
+                        autoSwitchArmedUntilMs = 0L
+                        syncSecondaryWatchAfterAccountSwitch()
+                    }
                 }
             },
             onSwitchAccountRequested = { startSwitchAccountFlow() }
@@ -661,11 +680,14 @@ fun YoutubeWebView(
                         sawAccountAuthFlowAtMs = System.currentTimeMillis()
                     } else if (sawAccountAuthFlowAtMs > 0L &&
                         (System.currentTimeMillis() - sawAccountAuthFlowAtMs) < 180_000L &&
-                        isPostSwitchLandingUrl(url)
+                        url?.contains("youtube.com") == true
                     ) {
                         sawAccountAuthFlowAtMs = 0L
                         autoSwitchArmedUntilMs = 0L
-                        view?.loadUrl(HOME_URL)
+                        syncSecondaryWatchAfterAccountSwitch()
+                        if (isPostSwitchLandingUrl(url)) {
+                            view?.loadUrl(HOME_URL)
+                        }
                     }
                 }
             }
@@ -693,11 +715,14 @@ fun YoutubeWebView(
                     )
                     if (!isWatchInstance) {
                         val now = System.currentTimeMillis()
-                        if (sawAccountAuthFlowAtMs > 0L && (now - sawAccountAuthFlowAtMs) < 180_000L && isPostSwitchLandingUrl(url)) {
+                        if (sawAccountAuthFlowAtMs > 0L && (now - sawAccountAuthFlowAtMs) < 180_000L && !isAccountAuthUrl(url)) {
                             sawAccountAuthFlowAtMs = 0L
                             autoSwitchArmedUntilMs = 0L
-                            view?.loadUrl(HOME_URL)
-                            return
+                            syncSecondaryWatchAfterAccountSwitch()
+                            if (isPostSwitchLandingUrl(url)) {
+                                view?.loadUrl(HOME_URL)
+                                return
+                            }
                         }
                         if (autoSwitchArmedUntilMs > now) {
                             view?.evaluateJavascript("if(window._sb_armSwitchAccount) window._sb_armSwitchAccount();", null)
@@ -964,6 +989,9 @@ fun YoutubeWebView(
             factory = { ctx ->
                 val container = WatchSwipeContainer(ctx).also {
                     watchContainer = it
+                    it.canContentScrollUp = {
+                        watchScrollY > 12 || (watchWebView?.canScrollVertically(-1) == true)
+                    }
                     it.outlineProvider = object : ViewOutlineProvider() {
                         override fun getOutline(view: View, outline: Outline) {
                             val h = view.clipBounds?.height() ?: view.height
@@ -998,7 +1026,7 @@ fun YoutubeWebView(
                     }
                 }
                 container.onDragEnd = { dragProg, velocityY ->
-                    val shouldMinimize = dragProg > 0.25f || velocityY > 900f
+                    val shouldMinimize = dragProg > 0.35f || (dragProg > 0.12f && velocityY > 1400f)
                     isWatchExpanded = !shouldMinimize
                     scope.launch {
                         if (shouldMinimize) {
