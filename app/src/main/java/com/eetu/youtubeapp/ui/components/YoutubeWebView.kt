@@ -64,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,6 +92,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.eetu.youtubeapp.MainActivity
 import com.eetu.youtubeapp.bridge.AndroidBridge
 import com.eetu.youtubeapp.data.AdBlockManager
@@ -158,22 +161,20 @@ fun YoutubeWebView(
     var watchIsPlaying by remember { mutableStateOf(false) }
     var watchScrollY by remember { mutableIntStateOf(0) }
 
-    val hasActiveWatch = watchUrl != null
+    val hasActiveWatch by remember { derivedStateOf { watchUrl != null } }
 
-    val isHomePage = remember(browseCurrentUrl) {
-        val uri = Uri.parse(browseCurrentUrl)
-        val isYoutube = uri.host?.contains("youtube.com") == true
-        val isNotVideo = uri.getQueryParameter("v") == null
-        val isHomePath = uri.path == "/" || uri.path.isNullOrEmpty() || uri.path == "/index"
-        isYoutube && isNotVideo && isHomePath
+    val isHomePage by remember {
+        derivedStateOf { YouTubeUrlRouter.isHomeUrl(browseCurrentUrl) }
     }
 
-    val isAccountOrSettingsPage = remember(browseCurrentUrl) {
-        val uri = Uri.parse(browseCurrentUrl)
-        val isYoutube = uri.host?.contains("youtube.com") == true
-        val path = uri.path ?: ""
-        isYoutube && (path.startsWith("/select_site") || path.startsWith("/account") ||
-            path.startsWith("/feed/you") || path.startsWith("/feed/library"))
+    val isAccountOrSettingsPage by remember {
+        derivedStateOf {
+            val uri = Uri.parse(browseCurrentUrl)
+            val isYoutube = uri.host?.contains("youtube.com") == true
+            val path = uri.path ?: ""
+            isYoutube && (path.startsWith("/select_site") || path.startsWith("/account") ||
+                path.startsWith("/feed/you") || path.startsWith("/feed/library"))
+        }
     }
 
     var isFullscreen by remember { mutableStateOf(false) }
@@ -252,15 +253,20 @@ fun YoutubeWebView(
     }
 
     fun dismissWatch() {
+        if (isFullscreen) {
+            customViewCallbackRef?.onCustomViewHidden()
+        }
         watchWebView?.evaluateJavascript(
-            "window._sb_user_paused = true; if(window._sb_setMiniplayerMode) window._sb_setMiniplayerMode(false); var v = document.querySelector('video'); if(v) v.pause();",
+            "window._sb_user_paused = true; if(window._sb_setMiniplayerMode) window._sb_setMiniplayerMode(false); if(window._sb_resetVideoZoom) window._sb_resetVideoZoom(); var v = document.querySelector('video'); if(v) v.pause();",
             null
         )
         watchWebView?.loadUrl("about:blank")
+        watchWebView?.clearHistory()
         watchBridgeRef?.resetWatchState()
         watchUrl = null
         isWatchExpanded = false
         watchIsPlaying = false
+        watchScrollY = 0
         watchTitle = ""
         watchArtist = ""
         MainActivity.currentIsPlaying = false
@@ -274,18 +280,19 @@ fun YoutubeWebView(
 
     fun isPostSwitchLandingUrl(url: String?): Boolean = YouTubeUrlRouter.isPostSwitchLandingUrl(url)
 
-    fun syncSecondaryWatchAfterAccountSwitch() {
-        watchBridgeRef?.resetWatchState()
-        val activeUrl = watchUrl
-        if (activeUrl != null) {
-            watchWebView?.loadUrl(activeUrl)
-        } else {
-            watchWebView?.loadUrl("about:blank")
+    fun closeContainersForAccountSwitch(reloadBrowseHome: Boolean = false) {
+        dismissWatch()
+        browseWebView?.evaluateJavascript("if(window._sb_pauseBrowseVideos) window._sb_pauseBrowseVideos();", null)
+        if (reloadBrowseHome) {
+            browseWebView?.clearHistory()
+            browseCanGoBack = false
+            browseWebView?.loadUrl(HOME_URL)
         }
     }
 
     fun startSwitchAccountFlow() {
         val wv = browseWebView ?: return
+        closeContainersForAccountSwitch(reloadBrowseHome = false)
         sawAccountAuthFlowAtMs = 0L
         autoSwitchArmedUntilMs = System.currentTimeMillis() + 8000L
         val current = wv.url ?: ""
@@ -297,7 +304,43 @@ fun YoutubeWebView(
     }
 
     fun openBrowseFromWatch(url: String) {
-        browseWebView?.loadUrl(url)
+        if (!hasActiveWatch || !isWatchExpanded) return
+        val wantsHome = YouTubeUrlRouter.isHomeUrl(url)
+        val bv = browseWebView
+        if (wantsHome && isHomePage) {
+            if (browseScrollY > 0) {
+                bv?.evaluateJavascript("window.scrollTo({top: 0, behavior: 'smooth'});", null)
+            }
+            minimizeWatch()
+            return
+        }
+        if (wantsHome && bv != null && browseCurrentUrl.contains("youtube.com") &&
+            !browseCurrentUrl.contains("/select_site") && !browseCurrentUrl.contains("/account")
+        ) {
+            bv.evaluateJavascript(
+                """
+                (function() {
+                    var homeBtn = document.querySelector(
+                        'ytm-pivot-bar-item-renderer a[href="/"], ' +
+                        'ytm-pivot-bar-item-renderer [tab-identifier="FEwhat_to_watch"], ' +
+                        'ytm-home-logo a, ytm-home-logo button, #home-icon, .mobile-topbar-header-endpoint, ytm-home-logo'
+                    );
+                    if (homeBtn && homeBtn.getBoundingClientRect().width > 0) {
+                        homeBtn.click();
+                        return true;
+                    }
+                    return false;
+                })();
+                """.trimIndent()
+            ) { handled ->
+                if (handled != "true") {
+                    bv.loadUrl(url)
+                }
+            }
+            minimizeWatch()
+            return
+        }
+        bv?.loadUrl(url)
         minimizeWatch()
     }
 
@@ -344,6 +387,14 @@ fun YoutubeWebView(
     LaunchedEffect(hasActiveWatch, isWatchExpanded, watchUrl, browseCurrentUrl) {
         MainActivity.hasActiveWatch = hasActiveWatch
         MainActivity.currentUrl = if (isWatchExpanded && watchUrl != null) watchUrl!! else browseCurrentUrl
+        if (!hasActiveWatch) {
+            mediaSession.setMetadata(null)
+            mediaSession.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_STOPPED, 0L, 1.0f)
+                    .build()
+            )
+        }
     }
 
     // Pause background miniplayer if user opens Shorts in Browse so audio never clashes
@@ -492,15 +543,19 @@ fun YoutubeWebView(
         BackHandler {
             minimizeWatch()
         }
-    } else if (browseCanGoBack) {
+    } else if (browseCanGoBack || isAccountOrSettingsPage) {
         BackHandler {
+            autoSwitchArmedUntilMs = 0L
             browseWebView?.let {
+                it.evaluateJavascript("window._sb_auto_switch_until = 0;", null)
                 if (it.canGoBack()) {
                     it.goBack()
                     it.postDelayed({
                         browseCanGoBack = it.canGoBack()
                         browseCurrentUrl = it.url ?: ""
                     }, 100)
+                } else {
+                    it.loadUrl(HOME_URL)
                 }
             }
         }
@@ -539,6 +594,14 @@ fun YoutubeWebView(
             } else {
                 userAgentString.replace("; wv", "")
             }
+        }
+
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                YouTubeScripts.earlyVisibilityHooksJs(isWatchInstance),
+                setOf("https://*.youtube.com", "https://youtube.com")
+            )
         }
 
         val bridge = AndroidBridge(
@@ -615,12 +678,19 @@ fun YoutubeWebView(
             onMinimizeRequested = { minimizeWatch() },
             onAccountSwitchStageChanged = { stage ->
                 when (stage) {
-                    0 -> sawAccountAuthFlowAtMs = 0L
-                    2 -> sawAccountAuthFlowAtMs = System.currentTimeMillis()
+                    0 -> {
+                        sawAccountAuthFlowAtMs = 0L
+                        autoSwitchArmedUntilMs = 0L
+                    }
+                    1 -> closeContainersForAccountSwitch(reloadBrowseHome = false)
+                    2 -> {
+                        sawAccountAuthFlowAtMs = System.currentTimeMillis()
+                        closeContainersForAccountSwitch(reloadBrowseHome = false)
+                    }
                     3 -> {
                         sawAccountAuthFlowAtMs = 0L
                         autoSwitchArmedUntilMs = 0L
-                        syncSecondaryWatchAfterAccountSwitch()
+                        closeContainersForAccountSwitch(reloadBrowseHome = true)
                     }
                 }
             },
@@ -664,7 +734,7 @@ fun YoutubeWebView(
                         sawAccountAuthFlowAtMs = System.currentTimeMillis()
                     }
                 }
-                view?.evaluateJavascript(YouTubeScripts.earlyVisibilityHooksJs(), null)
+                view?.evaluateJavascript(YouTubeScripts.earlyVisibilityHooksJs(isWatchInstance), null)
                 view?.evaluateJavascript("if(window.resetDimTimer) window.resetDimTimer();", null)
                 if (url?.contains("youtube.com") == true && adBlockManager.isAdBlockEnabled()) {
                     view?.evaluateJavascript(adBlockManager.getScriptletJs(), null)
@@ -673,21 +743,44 @@ fun YoutubeWebView(
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
-                if (!isWatchInstance) {
-                    browseCanGoBack = view?.canGoBack() ?: false
-                    browseCurrentUrl = url ?: ""
-                    if (isAccountAuthUrl(url)) {
-                        sawAccountAuthFlowAtMs = System.currentTimeMillis()
-                    } else if (sawAccountAuthFlowAtMs > 0L &&
-                        (System.currentTimeMillis() - sawAccountAuthFlowAtMs) < 180_000L &&
-                        url?.contains("youtube.com") == true
-                    ) {
-                        sawAccountAuthFlowAtMs = 0L
-                        autoSwitchArmedUntilMs = 0L
-                        syncSecondaryWatchAfterAccountSwitch()
-                        if (isPostSwitchLandingUrl(url)) {
-                            view?.loadUrl(HOME_URL)
+                if (isWatchInstance) {
+                    val activeWatch = watchUrl
+                    if (activeWatch != null && url != null && isYouTubeBrowseUrl(url)) {
+                        if (isWatchExpanded) {
+                            openBrowseFromWatch(url)
                         }
+                        if (view != null) {
+                            val backList = view.copyBackForwardList()
+                            val prevUrl = if (backList.currentIndex > 0) {
+                                backList.getItemAtIndex(backList.currentIndex - 1)?.url
+                            } else {
+                                null
+                            }
+                            if (view.canGoBack() && isYouTubeWatchUrl(prevUrl)) {
+                                view.goBack()
+                            } else {
+                                view.loadUrl(activeWatch)
+                            }
+                        }
+                    }
+                    return
+                }
+                browseCanGoBack = view?.canGoBack() ?: false
+                browseCurrentUrl = url ?: ""
+                if (isAccountAuthUrl(url)) {
+                    sawAccountAuthFlowAtMs = System.currentTimeMillis()
+                    closeContainersForAccountSwitch(reloadBrowseHome = false)
+                } else if (sawAccountAuthFlowAtMs > 0L &&
+                    (System.currentTimeMillis() - sawAccountAuthFlowAtMs) < 180_000L &&
+                    url?.contains("youtube.com") == true
+                ) {
+                    sawAccountAuthFlowAtMs = 0L
+                    autoSwitchArmedUntilMs = 0L
+                    val redirectHome = isPostSwitchLandingUrl(url)
+                    closeContainersForAccountSwitch(reloadBrowseHome = redirectHome)
+                    if (!redirectHome) {
+                        view?.clearHistory()
+                        browseCanGoBack = false
                     }
                 }
             }
@@ -718,13 +811,16 @@ fun YoutubeWebView(
                         if (sawAccountAuthFlowAtMs > 0L && (now - sawAccountAuthFlowAtMs) < 180_000L && !isAccountAuthUrl(url)) {
                             sawAccountAuthFlowAtMs = 0L
                             autoSwitchArmedUntilMs = 0L
-                            syncSecondaryWatchAfterAccountSwitch()
-                            if (isPostSwitchLandingUrl(url)) {
-                                view?.loadUrl(HOME_URL)
+                            val redirectHome = isPostSwitchLandingUrl(url)
+                            closeContainersForAccountSwitch(reloadBrowseHome = redirectHome)
+                            if (redirectHome) {
                                 return
                             }
+                            view?.clearHistory()
+                            browseCanGoBack = false
                         }
-                        if (autoSwitchArmedUntilMs > now) {
+                        if (autoSwitchArmedUntilMs > now && (url.contains("/select_site") || url.contains("/account"))) {
+                            autoSwitchArmedUntilMs = 0L
                             view?.evaluateJavascript("if(window._sb_armSwitchAccount) window._sb_armSwitchAccount();", null)
                         }
                     }
@@ -739,13 +835,16 @@ fun YoutubeWebView(
                 if (request.isForMainFrame) {
                     if (!isWatchInstance && isAccountAuthUrl(targetUrl)) {
                         sawAccountAuthFlowAtMs = System.currentTimeMillis()
+                        closeContainersForAccountSwitch(reloadBrowseHome = false)
                     }
                     if (!isWatchInstance && isYouTubeWatchUrl(targetUrl)) {
                         openWatchVideo(targetUrl)
                         return true
                     }
                     if (isWatchInstance && isYouTubeBrowseUrl(targetUrl)) {
-                        openBrowseFromWatch(targetUrl)
+                        if (isWatchExpanded) {
+                            openBrowseFromWatch(targetUrl)
+                        }
                         return true
                     }
                 }
@@ -1294,7 +1393,7 @@ private fun injectPageScripts(
 ) {
     val view = webView ?: return
 
-    view.evaluateJavascript(YouTubeScripts.earlyVisibilityHooksJs(), null)
+    view.evaluateJavascript(YouTubeScripts.earlyVisibilityHooksJs(isWatchInstance), null)
 
     if (adBlockManager.isAdBlockEnabled()) {
         view.evaluateJavascript(adBlockManager.getScriptletJs(), null)

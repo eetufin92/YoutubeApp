@@ -36,6 +36,13 @@ class YouTubeUrlRouterTest {
         assertTrue(YouTubeUrlRouter.isBrowseUrl("https://m.youtube.com/feed/subscriptions"))
         assertTrue(YouTubeUrlRouter.isBrowseUrl("https://m.youtube.com/shorts/abc123"))
         assertFalse(YouTubeUrlRouter.isBrowseUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+
+        assertTrue(YouTubeUrlRouter.isHomeUrl("https://m.youtube.com/"))
+        assertTrue(YouTubeUrlRouter.isHomeUrl("https://m.youtube.com"))
+        assertTrue(YouTubeUrlRouter.isHomeUrl("https://m.youtube.com/index"))
+        assertFalse(YouTubeUrlRouter.isHomeUrl("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertFalse(YouTubeUrlRouter.isHomeUrl("https://m.youtube.com/results?search_query=compose"))
+        assertFalse(YouTubeUrlRouter.isHomeUrl("https://m.youtube.com/feed/subscriptions"))
     }
 
     @Test

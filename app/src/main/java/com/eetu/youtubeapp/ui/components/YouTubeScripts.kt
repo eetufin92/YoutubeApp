@@ -9,8 +9,274 @@ object YouTubeScripts {
      * Early visibility and IntersectionObserver hooks injected at onPageStarted (and idempotently at onPageFinished)
      * so YouTube's initialization scripts never detect backgrounding, blur, or viewport clipping as pause signals.
      */
-    fun earlyVisibilityHooksJs(): String = """
+    fun earlyVisibilityHooksJs(isWatchInstance: Boolean = false): String = """
         (function() {
+            if ($isWatchInstance && !window._sb_watch_nav_guarded) {
+                window._sb_watch_nav_guarded = true;
+
+                const isBrowseDest = function(rawUrl) {
+                    if (!rawUrl) return false;
+                    try {
+                        const u = new URL(rawUrl, window.location.origin);
+                        const host = u.hostname.toLowerCase();
+                        if (!host.includes('youtube.com')) return false;
+                        if (!u.pathname.startsWith('/shorts')) {
+                            const v = u.searchParams.get('v');
+                            if (v && v.length > 0) return false;
+                        }
+                        const p = u.pathname;
+                        return p === '/' || p === '/index' || p.startsWith('/results') ||
+                               p.startsWith('/@') || p.startsWith('/channel/') ||
+                               p.startsWith('/c/') || p.startsWith('/user/') ||
+                               p.startsWith('/feed/') || p.startsWith('/playlist') ||
+                               p.startsWith('/shorts') || p.startsWith('/gaming') ||
+                               p.startsWith('/podcasts');
+                    } catch (e) {
+                        return false;
+                    }
+                };
+
+                window._sb_openBrowseOnce = function(rawUrl, forceFromActiveTap) {
+                    if (!forceFromActiveTap && (window._sb_is_minimized || window._sb_pip_active)) return;
+                    let resolved = rawUrl;
+                    try { resolved = new URL(rawUrl, window.location.origin).href; } catch (e) {}
+                    const now = Date.now();
+                    if (window._sb_last_open_browse_ts && (now - window._sb_last_open_browse_ts) < 500 &&
+                        window._sb_last_open_browse_url === resolved) {
+                        return;
+                    }
+                    window._sb_last_open_browse_ts = now;
+                    window._sb_last_open_browse_url = resolved;
+                    try {
+                        if (window.AndroidBridge && typeof window.AndroidBridge.openBrowse === 'function') {
+                            window.AndroidBridge.openBrowse(resolved);
+                        }
+                    } catch (e) {}
+                };
+
+                const origPush = history.pushState.bind(history);
+                history.pushState = function(state, title, url) {
+                    if (url && isBrowseDest(url)) {
+                        window._sb_openBrowseOnce(url);
+                        return;
+                    }
+                    const res = origPush(state, title, url);
+                    try {
+                        if (window.AndroidBridge && typeof window.AndroidBridge.onNavigationStateChanged === 'function') {
+                            window.AndroidBridge.onNavigationStateChanged();
+                        }
+                    } catch (e) {}
+                    return res;
+                };
+
+                const origReplace = history.replaceState.bind(history);
+                history.replaceState = function(state, title, url) {
+                    if (url && isBrowseDest(url)) {
+                        window._sb_openBrowseOnce(url);
+                        return;
+                    }
+                    return origReplace(state, title, url);
+                };
+
+                if (window.navigation && typeof window.navigation.addEventListener === 'function') {
+                    window.navigation.addEventListener('navigate', function(e) {
+                        try {
+                            const destUrl = e && e.destination && e.destination.url;
+                            if (destUrl && isBrowseDest(destUrl) && e.cancelable) {
+                                e.preventDefault();
+                                window._sb_openBrowseOnce(destUrl);
+                            }
+                        } catch (_) {}
+                    });
+                }
+
+                // Register window-level capture interceptors before YouTube's SPA router initializes
+                const closestInPathEarly = function(e, selector) {
+                    if (e.target && e.target.closest) {
+                        const direct = e.target.closest(selector);
+                        if (direct) return direct;
+                    }
+                    if (typeof e.composedPath === 'function') {
+                        const path = e.composedPath();
+                        for (let i = 0; i < path.length; i++) {
+                            const node = path[i];
+                            if (node && node.nodeType === 1 && node.matches && node.matches(selector)) {
+                                return node;
+                            }
+                        }
+                    }
+                    return null;
+                };
+
+                const homeLogoSelectorEarly = 'ytm-home-logo, #home-icon, a#logo, .mobile-topbar-header-endpoint, ' +
+                    'ytm-mobile-topbar-renderer a[href="/"], ' +
+                    'ytm-mobile-topbar-renderer button[aria-label*="YouTube"], ' +
+                    '#header-bar a[href="/"], ' +
+                    '#header-bar button[aria-label*="YouTube"]';
+
+                const findBrowseUrlInObject = function(root) {
+                    if (!root || typeof root !== 'object') return null;
+                    const queue = [root];
+                    const seen = new Set();
+                    let fallbackChannel = null;
+                    let steps = 0;
+                    while (queue.length > 0 && steps < 180) {
+                        const cur = queue.shift();
+                        steps++;
+                        if (!cur || typeof cur !== 'object' || seen.has(cur)) continue;
+                        seen.add(cur);
+                        if (typeof cur.canonicalBaseUrl === 'string' && isBrowseDest(cur.canonicalBaseUrl)) {
+                            return cur.canonicalBaseUrl;
+                        }
+                        if (!fallbackChannel && typeof cur.browseId === 'string' && cur.browseId.startsWith('UC')) {
+                            fallbackChannel = '/channel/' + cur.browseId;
+                        }
+                        const values = Array.isArray(cur) ? cur : (cur instanceof Map ? Array.from(cur.values()) : Object.values(cur));
+                        for (let i = 0; i < values.length; i++) {
+                            const v = values[i];
+                            if (v && typeof v === 'object' && !seen.has(v)) {
+                                queue.push(v);
+                            }
+                        }
+                    }
+                    return fallbackChannel;
+                };
+
+                const findBrowseDestFromEvent = function(e) {
+                    if (window._sb_pip_active) return null;
+                    if (closestInPathEarly(e, homeLogoSelectorEarly)) {
+                        return 'https://m.youtube.com/';
+                    }
+                    if (closestInPathEarly(e, 'ytm-menu-renderer, .ytm-menu-renderer, ytm-searchbox, button[aria-label*="Search"], button[aria-label*="Haku"], ytm-subscribe-button-renderer, ytm-subscription-notification-toggle-button-renderer-next, [aria-label*="Subscribe"], [aria-label*="Unsubscribe"], [aria-label*="Tilaa"]')) {
+                        return null;
+                    }
+                    const anchor = closestInPathEarly(e, 'a[href]');
+                    if (anchor) {
+                        const href = anchor.getAttribute('href');
+                        if (href && isBrowseDest(href)) {
+                            return href;
+                        }
+                    }
+                    const ownerCard = closestInPathEarly(e, 'ytm-slim-owner-renderer, .slim-owner-icon-and-title, .slim-owner-profile-icon, yt-channel-bar-header-view-model, avatar-view-model, yt-avatar-shape');
+                    if (ownerCard) {
+                        const ownerScope = ownerCard.closest('yt-channel-bar-header-view-model, ytm-slim-owner-renderer') || ownerCard;
+                        const ownerAnchor = ownerScope.querySelector('a[href]');
+                        if (ownerAnchor) {
+                            const href = ownerAnchor.getAttribute('href');
+                            if (href && isBrowseDest(href)) return href;
+                        }
+                        try {
+                            const sources = [
+                                ownerScope._signalValues,
+                                ownerScope._signalProps,
+                                ownerScope.data,
+                                ownerScope.__data,
+                                ownerCard._signalValues,
+                                ownerCard._signalProps,
+                                ownerCard.data
+                            ];
+                            for (let i = 0; i < sources.length; i++) {
+                                const found = findBrowseUrlInObject(sources[i]);
+                                if (found) return found;
+                            }
+                        } catch (_) {}
+                        const metaSection = document.querySelector('ytm-slim-video-metadata-section-renderer, ytm-watch-metadata');
+                        if (metaSection) {
+                            const metaLink = metaSection.querySelector('a[href^="/@"], a[href^="/channel/"]');
+                            if (metaLink) {
+                                const href = metaLink.getAttribute('href');
+                                if (href && isBrowseDest(href)) return href;
+                            }
+                            const txt = (metaSection.textContent || '');
+                            const m = txt.match(/@[A-Za-z0-9._-]{2,}/);
+                            if (m) return '/' + m[0];
+                        }
+                    }
+                    return null;
+                };
+
+                let navTouchStartX = 0;
+                let navTouchStartY = 0;
+                let navTouchMoved = false;
+                let navTouchActive = false;
+                let navStartedWhileExpanded = false;
+
+                window.addEventListener('pointerdown', function(e) {
+                    if (e.pointerType && e.pointerType !== 'touch') {
+                        navTouchMoved = false;
+                        navStartedWhileExpanded = !window._sb_is_minimized;
+                    }
+                }, { passive: true, capture: true });
+
+                window.addEventListener('touchstart', function(e) {
+                    if (!e.touches || e.touches.length !== 1) {
+                        navTouchActive = false;
+                        navStartedWhileExpanded = false;
+                        return;
+                    }
+                    const dest = findBrowseDestFromEvent(e);
+                    navTouchActive = !!dest;
+                    if (navTouchActive) {
+                        navTouchStartX = e.touches[0].clientX;
+                        navTouchStartY = e.touches[0].clientY;
+                        navTouchMoved = false;
+                        navStartedWhileExpanded = !window._sb_is_minimized;
+                    } else {
+                        navStartedWhileExpanded = false;
+                    }
+                }, { passive: true, capture: true });
+
+                window.addEventListener('touchmove', function(e) {
+                    if (!navTouchActive || navTouchMoved || !e.touches || e.touches.length !== 1) return;
+                    if (Math.abs(e.touches[0].clientX - navTouchStartX) > 14 ||
+                        Math.abs(e.touches[0].clientY - navTouchStartY) > 14) {
+                        navTouchMoved = true;
+                    }
+                }, { passive: true, capture: true });
+
+                window.addEventListener('touchend', function(e) {
+                    if (!navTouchActive) return;
+                    const wasMoved = navTouchMoved;
+                    const allowBrowse = navStartedWhileExpanded || !window._sb_is_minimized;
+                    navTouchActive = false;
+                    if (wasMoved || (e.touches && e.touches.length > 0)) return;
+                    const dest = findBrowseDestFromEvent(e);
+                    if (dest) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.stopImmediatePropagation();
+                        window._sb_openBrowseOnce(dest, allowBrowse);
+                    }
+                }, { passive: false, capture: true });
+
+                ['pointerup', 'mouseup', 'click'].forEach(function(evtName) {
+                    window.addEventListener(evtName, function(e) {
+                        if (!e.isTrusted || navTouchMoved || window._sb_pip_active) return;
+                        const dest = findBrowseDestFromEvent(e);
+                        if (dest) {
+                            const allowBrowse = navStartedWhileExpanded || !window._sb_is_minimized;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.stopImmediatePropagation();
+                            window._sb_openBrowseOnce(dest, allowBrowse);
+                            if (evtName === 'click') {
+                                navStartedWhileExpanded = false;
+                            }
+                        }
+                    }, { passive: false, capture: true });
+                });
+
+                window.addEventListener('yt-navigate-start', function(e) {
+                    const url = e && e.detail && e.detail.url;
+                    if (url && isBrowseDest(url) && !window._sb_is_minimized && !window._sb_pip_active) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.stopImmediatePropagation();
+                        window._sb_openBrowseOnce(url);
+                    }
+                }, true);
+            }
+
             if (window._sb_early_hooks) return;
             window._sb_early_hooks = true;
 
@@ -488,7 +754,8 @@ object YouTubeScripts {
             function tryAutoSwitchAccount() {
                 if (Date.now() > window._sb_auto_switch_until) return;
                 const path = window.location.pathname;
-                if (!path.startsWith('/select_site') && !path.startsWith('/account') && !path.startsWith('/feed/you') && !path.startsWith('/feed/library')) {
+                if (!path.startsWith('/select_site') && !path.startsWith('/account')) {
+                    window._sb_auto_switch_until = 0;
                     return;
                 }
 
@@ -503,6 +770,7 @@ object YouTubeScripts {
                     if (el.id === 'sb-you-switch-btn') continue;
                     const href = (el.getAttribute && el.getAttribute('href')) || '';
                     const text = (el.textContent || '').trim().toLowerCase();
+                    if (text.length > 80 && !href) continue;
                     const label = ((el.getAttribute && el.getAttribute('aria-label')) || '').toLowerCase();
                     if (href.includes('AccountChooser') || href.includes('channel_switcher') || href.includes('switch_account') ||
                         text.includes('switch account') || text.includes('vaihda tili') ||
@@ -517,19 +785,6 @@ object YouTubeScripts {
                             clickInteractiveElement(el);
                         }
                         return;
-                    }
-                }
-
-                // Only click "Settings" if triggered from the You tab; stay on /select_site until Switch account renders
-                if (path.startsWith('/feed/you') || path.startsWith('/feed/library')) {
-                    for (const el of candidates) {
-                        if (el.id === 'sb-you-switch-btn') continue;
-                        const href = (el.getAttribute && el.getAttribute('href')) || '';
-                        const text = (el.textContent || '').trim().toLowerCase();
-                        if (href.includes('/select_site') || text === 'settings' || text === 'asetukset') {
-                            clickInteractiveElement(el);
-                            return;
-                        }
                     }
                 }
             }
@@ -640,14 +895,22 @@ object YouTubeScripts {
                     return;
                 }
 
+                // Cancel auto-switch if user taps the Settings header Back arrow
+                const backBtn = e.target.closest('button[aria-label*="Back"], button[aria-label*="back"], button[aria-label*="Navigate up"], button[aria-label*="Takaisin"], .topbar-back-button, .mobile-topbar-header-back-button');
+                if (backBtn) {
+                    window._sb_auto_switch_until = 0;
+                    window._sb_switch_dialog_until = 0;
+                    try { AndroidBridge.notifyAccountSwitchStage(0); } catch (err) {}
+                }
+
                 // Track manual "Switch account" clicks & brand-account selection inside switcher dialog
                 const switchTrigger = e.target.closest('a[href*="AccountChooser"], a[href*="channel_switcher"], ytm-setting-item-renderer, ytm-compact-link-renderer, yt-list-item-view-model, button, [role="menuitem"]');
-                if (switchTrigger) {
+                if (switchTrigger && switchTrigger.id !== 'sb-you-switch-btn') {
                     const stText = (switchTrigger.textContent || '').trim().toLowerCase();
                     const stLabel = (switchTrigger.getAttribute('aria-label') || '').toLowerCase();
                     const stHref = switchTrigger.getAttribute('href') || '';
                     if (stHref.includes('AccountChooser') || stHref.includes('channel_switcher') ||
-                        stText.includes('switch account') || stText.includes('vaihda tili') ||
+                        ((stText.includes('switch account') || stText.includes('vaihda tili')) && stText.length < 80) ||
                         stLabel.includes('switch account') || stLabel.includes('vaihda tili')) {
                         window._sb_switch_dialog_until = Date.now() + 60000;
                         try { AndroidBridge.notifyAccountSwitchStage(1); } catch (err) {}
@@ -736,16 +999,12 @@ object YouTubeScripts {
                 tryAutoSwitchAccount();
                 syncYouPageSwitchButton();
 
-                // Fallback for SPA-only brand-account switch on /select_site when dialog closes without full reload
+                // Fallback for SPA-only brand-account switch when dialog closes without full reload
                 if (window._sb_account_picked_at > 0 && (Date.now() - window._sb_account_picked_at) > 1300) {
                     if (!isAnySwitcherDialogVisible()) {
-                        const p = window.location.pathname;
                         window._sb_account_picked_at = 0;
                         window._sb_switch_dialog_until = 0;
-                        if (p.startsWith('/select_site') || p.startsWith('/account') || p.startsWith('/feed/you') || p.startsWith('/feed/library')) {
-                            try { AndroidBridge.notifyAccountSwitchStage(3); } catch (err) {}
-                            window.location.href = 'https://m.youtube.com/';
-                        }
+                        try { AndroidBridge.notifyAccountSwitchStage(3); } catch (err) {}
                     }
                 }
 
@@ -1339,9 +1598,67 @@ object YouTubeScripts {
                 }
             }
 
+            function closestInPath(e, selector) {
+                if (e.target && e.target.closest) {
+                    const direct = e.target.closest(selector);
+                    if (direct) return direct;
+                }
+                if (typeof e.composedPath === 'function') {
+                    const path = e.composedPath();
+                    for (let i = 0; i < path.length; i++) {
+                        const node = path[i];
+                        if (node && node.nodeType === 1 && node.matches && node.matches(selector)) {
+                            return node;
+                        }
+                    }
+                }
+                return null;
+            }
+
+            function triggerOpenBrowse(url) {
+                if (window._sb_is_minimized || window._sb_pip_active) return;
+                const resolved = resolveUrl(url);
+                if (typeof window._sb_openBrowseOnce === 'function') {
+                    window._sb_openBrowseOnce(resolved);
+                    return;
+                }
+                const now = Date.now();
+                if (window._sb_last_open_browse_ts && (now - window._sb_last_open_browse_ts) < 400 &&
+                    window._sb_last_open_browse_url === resolved) {
+                    return;
+                }
+                window._sb_last_open_browse_ts = now;
+                window._sb_last_open_browse_url = resolved;
+                AndroidBridge.openBrowse(resolved);
+            }
+
+            const homeLogoSelector = 'ytm-home-logo, #home-icon, a#logo, .mobile-topbar-header-endpoint, ' +
+                'ytm-mobile-topbar-renderer a[href="/"], ' +
+                'ytm-mobile-topbar-renderer button[aria-label*="YouTube"], ' +
+                '#header-bar a[href="/"], ' +
+                '#header-bar button[aria-label*="YouTube"]';
+
+            function findBrowseTapDestination(e) {
+                if (window._sb_is_minimized || window._sb_pip_active) return null;
+                if (closestInPath(e, homeLogoSelector)) {
+                    return 'https://m.youtube.com/';
+                }
+                if (closestInPath(e, 'ytm-menu-renderer, .ytm-menu-renderer, ytm-searchbox, button[aria-label*="Search"], button[aria-label*="Haku"]')) {
+                    return null;
+                }
+                const anchor = closestInPath(e, 'a[href]');
+                if (anchor) {
+                    const href = anchor.getAttribute('href');
+                    if (href && isYouTubeBrowseUrl(href)) {
+                        return href;
+                    }
+                }
+                return null;
+            }
+
             function interceptClicks() {
                 document.addEventListener('click', (e) => {
-                    const shareButton = e.target.closest('button[aria-label*="Share"], button[aria-label*="Jaa"], .ytm-share-button, .share-panel-service-button, .yt-spec-button-shape-next[aria-label*="Share"], .yt-spec-button-shape-next[aria-label*="Jaa"]');
+                    const shareButton = closestInPath(e, 'button[aria-label*="Share"], button[aria-label*="Jaa"], .ytm-share-button, .share-panel-service-button, .yt-spec-button-shape-next[aria-label*="Share"], .yt-spec-button-shape-next[aria-label*="Jaa"]');
                     if (shareButton) {
                         e.preventDefault();
                         e.stopPropagation();
@@ -1349,34 +1666,53 @@ object YouTubeScripts {
                         return;
                     }
 
-                    // Tapping YouTube logo / home link / channel / search inside watch opens in Browse & minimizes
-                    if (e.target.closest('ytm-menu-renderer, .ytm-menu-renderer')) return;
-                    const anchor = e.target.closest('a[href]');
-                    if (anchor) {
-                        const href = anchor.getAttribute('href');
-                        if (href && isYouTubeBrowseUrl(href)) {
+                    if (!window._sb_watch_nav_guarded) {
+                        const dest = findBrowseTapDestination(e);
+                        if (dest) {
                             e.preventDefault();
                             e.stopPropagation();
                             e.stopImmediatePropagation();
-                            AndroidBridge.openBrowse(resolveUrl(href));
+                            triggerOpenBrowse(dest);
                         }
                     }
                 }, true);
+
+                if (!window._sb_watch_nav_guarded) {
+                    window.addEventListener('yt-navigate-start', (e) => {
+                        const url = e && e.detail && e.detail.url;
+                        if (url && isYouTubeBrowseUrl(url)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.stopImmediatePropagation();
+                            triggerOpenBrowse(url);
+                        }
+                    }, true);
+                }
             }
             interceptClicks();
 
             if (!window._sb_watch_history_wrapped) {
                 window._sb_watch_history_wrapped = true;
-                const origPush = history.pushState.bind(history);
-                history.pushState = function(state, title, url) {
-                    if (url && isYouTubeBrowseUrl(url)) {
-                        AndroidBridge.openBrowse(resolveUrl(url));
-                        return;
-                    }
-                    const res = origPush(state, title, url);
-                    AndroidBridge.onNavigationStateChanged();
-                    return res;
-                };
+                if (!window._sb_watch_nav_guarded) {
+                    const origPush = history.pushState.bind(history);
+                    history.pushState = function(state, title, url) {
+                        if (url && isYouTubeBrowseUrl(url)) {
+                            triggerOpenBrowse(url);
+                            return;
+                        }
+                        const res = origPush(state, title, url);
+                        AndroidBridge.onNavigationStateChanged();
+                        return res;
+                    };
+                    const origReplace = history.replaceState.bind(history);
+                    history.replaceState = function(state, title, url) {
+                        if (url && isYouTubeBrowseUrl(url)) {
+                            triggerOpenBrowse(url);
+                            return;
+                        }
+                        return origReplace(state, title, url);
+                    };
+                }
             }
 
             function removeIntentLinks() {
@@ -1626,6 +1962,7 @@ object YouTubeScripts {
             let lastHref = null;
             let lastAdTime = 0;
             let lastRectSig = '';
+            let brokenWatchTicks = 0;
             
             setInterval(() => {
                 try {
@@ -1637,6 +1974,34 @@ object YouTubeScripts {
 
                     const { video, videoId, isAd, title, channelName } = getInfo();
                     window._sb_player = video;
+
+                    // Self-heal if Polymer unmounted <ytm-watch> and mounted <ytm-browse> instead on /watch
+                    if (window.location.pathname.startsWith('/watch') && videoId && document.readyState === 'complete' && !window._sb_pip_active) {
+                        const hasBrowseMounted = !!(document.querySelector('ytm-browse') && !document.querySelector('ytm-watch'));
+                        if (hasBrowseMounted) {
+                            brokenWatchTicks++;
+                            if (brokenWatchTicks >= 6) {
+                                brokenWatchTicks = 0;
+                                try {
+                                    const u = new URL(window.location.href);
+                                    const lastSec = Math.floor(window._sb_last_known_time || 0);
+                                    if (lastSec > 1) u.searchParams.set('t', lastSec + 's');
+                                    window.location.replace(u.href);
+                                } catch (_) {
+                                    window.location.replace(window.location.href);
+                                }
+                                return;
+                            }
+                        } else {
+                            brokenWatchTicks = 0;
+                        }
+                    } else {
+                        brokenWatchTicks = 0;
+                    }
+
+                    if (video && !video.paused && video.currentTime > 0) {
+                        window._sb_last_known_time = video.currentTime;
+                    }
                     
                     if (video && isAd) {
                         const skipBtn = document.querySelector('.ytp-ad-skip-button-modern, .ytp-ad-skip-button, .ytm-skip-ad-button, .videoAdUiSkipButton');

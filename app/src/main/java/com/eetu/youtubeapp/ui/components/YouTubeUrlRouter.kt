@@ -46,6 +46,20 @@ object YouTubeUrlRouter {
             path.startsWith("/gaming") || path.startsWith("/podcasts")
     }
 
+    fun isHomeUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = try {
+            URI(rawUrl)
+        } catch (_: Exception) {
+            return false
+        }
+        val host = uri.host?.lowercase() ?: return false
+        if (!host.contains("youtube.com")) return false
+        if (hasQueryParam(uri.rawQuery, "v")) return false
+        val path = uri.path ?: ""
+        return path.isEmpty() || path == "/" || path == "/index"
+    }
+
     fun isAccountAuthUrl(rawUrl: String?): Boolean {
         if (rawUrl.isNullOrBlank()) return false
         return rawUrl.contains("accounts.google.com") ||
